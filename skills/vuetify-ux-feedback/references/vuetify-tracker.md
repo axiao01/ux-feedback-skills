@@ -98,11 +98,11 @@ Attach one delegated passive `click` listener on `document`.
 - Flush every 5 seconds, when the queue reaches 15 events, or on `visibilitychange` (`hidden`) and `pagehide`.
 - Use `navigator.sendBeacon(endpoint, blob)` on unload or hide, and `fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })` otherwise.
 - Treat HTTP `429` (rate-limited) responses and network errors as silent drops: drop the batch without retrying, show no error toast, and never block user interactions.
-- Import or copy `normalizeRoute`, `redactLabel`, `isAllowedOrigin`, and `createRateLimiter` from [event-schema.md](./event-schema.md) instead of reimplementing them.
+- Copy `normalizeRoute`, `redactLabel`, `isAllowedOrigin`, and `createRateLimiter` from [event-schema.md](./event-schema.md) into your project's telemetry utility module instead of reimplementing them.
 
 ## Client helper snippets
 
-Use these zero-dependency helpers for rage clicks, dead clicks (reusing `VUETIFY_INTERACTIVE` and ignoring `.v-overlay__scrim`), and automatic `perf_slow` interaction monitoring:
+Use these zero-dependency helpers for rage clicks, dead clicks (reusing `VUETIFY_INTERACTIVE` and ignoring `.v-overlay__scrim`), and automatic `perf_slow` interaction monitoring. Restricting `attributeFilter` prevents CSS animation `class`/`style` ticks from cancelling dead-click detection, though unrelated DOM child mutations from global timers can still cancel it.
 
 ```ts
 export function createRageClickDetector(opts?: {
@@ -176,7 +176,12 @@ export function observeDeadClick(
   const observer = new MutationObserver(() => {
     cancel();
   });
-  observer.observe(root, { childList: true, subtree: true, attributes: true });
+  observer.observe(root, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked", "open", "disabled", "hidden"],
+  });
   timerId = setTimeout(() => {
     if (settled) return;
     settled = true;
@@ -187,7 +192,7 @@ export function observeDeadClick(
 }
 
 export function observeSlowInteractions(
-  onSlow: (entry: { durationMs: number; interactionName: string }) => void,
+  onSlow: (entry: { durationMs: number; interactionName: string; trackId?: string }) => void,
   opts?: { thresholdMs?: number; maxPerSession?: number },
 ): () => void {
   if (
@@ -207,10 +212,22 @@ export function observeSlowInteractions(
         return;
       }
       if (entry.duration >= thresholdMs) {
+        const target = (entry as PerformanceEntry & { target?: Element | null }).target;
+        const targetEl =
+          target && typeof target.closest === "function"
+            ? target.closest("[data-track]") ??
+              target.closest(".v-input")?.querySelector("[data-track]") ??
+              target.closest("[data-testid]")
+            : null;
+        const trackId =
+          targetEl?.getAttribute?.("data-track") ??
+          targetEl?.getAttribute?.("data-testid") ??
+          undefined;
         emitted += 1;
         onSlow({
           durationMs: Math.round(entry.duration),
           interactionName: entry.name || "interaction",
+          ...(trackId ? { trackId } : {}),
         });
         if (emitted >= maxPerSession) {
           observer.disconnect();

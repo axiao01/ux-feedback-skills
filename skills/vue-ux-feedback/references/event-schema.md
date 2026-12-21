@@ -81,20 +81,22 @@ Enforce these limits in `/api/ux-telemetry`:
 ## Ingest Abuse Protection & Rate Limiting
 
 Apply these guards in `/api/ux-telemetry` before parsing or persisting events:
-- **Same-origin / allowlist check:** Validate `Origin` (falling back to `Referer` origin when `Origin` is omitted) against the app's configured origin allowlist. Reject literal `"null"` or untrusted origins with HTTP `403`.
-- **Per-IP and per-session rate limiting:** Apply a bounded rate limit (default `60` batches per minute per client key, max `10_000` tracked keys with expired-entry pruning and oldest-key eviction) and return HTTP `429` with `Retry-After`.
+- **Same-origin / allowlist check:** Validate `Origin` (falling back to `Referer` origin when `Origin` is omitted) against the app's configured origin allowlist. Reject literal `"null"` or untrusted origins with HTTP `403`. Origin and referer checks reduce casual cross-site browser abuse only; non-browser scripts can spoof them easily, so never treat them as authentication.
+- **Rate-limit keying (IP primary, proxy-safe):** Key rate limits by client IP from the socket `remoteAddress` (read `X-Forwarded-For` only when running behind a trusted reverse proxy that strips or overwrites client-supplied headers). Do not key solely on client-controlled `sessionId`, because rotating `sessionId` bypasses limits and triggers `maxKeys` eviction of legitimate buckets.
+- **Shared NAT tradeoff and two-tier limits:** Office and carrier NAT gateways share one IP across many users, so aggressive per-IP limits paired with silent `429` drops can hide lost telemetry. Make limits configurable (for example `UX_TELEMETRY_RATE_LIMIT_PER_MIN`), log server-side `429` counts to spot throttled NAT traffic, and consider a two-tier limit (a higher per-IP ceiling such as `300` batches per minute paired with a per-`ip:sessionId` limit such as `60` batches per minute). Return HTTP `429` with `Retry-After` and bound in-memory state with `maxKeys` (default `10_000`) expired-entry pruning and oldest-key eviction.
 - **Silent client drop on `429`:** Client collectors must treat HTTP `429` and network errors as silent drops: no tight retry loop, no error toast, and never block user interactions.
 
 ## Canonical Sanitization & Guard Helpers
 
-Reuse these zero-dependency helpers in `/api/ux-telemetry` and client collectors:
+Copy these zero-dependency helpers into your `/api/ux-telemetry` handler and client telemetry utility module:
 
 ```ts
 export function normalizeRoute(rawRoute: string): string {
   const pathname = String(rawRoute || "").split("?")[0].split("#")[0].trim() || "/";
   return pathname
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ":id")
-    .replace(/\b[0-9a-f]{24}\b/gi, ":id");
+    .replace(/\b[0-9a-f]{24}\b/gi, ":id")
+    .replace(/\/\d+(?=\/|$)/g, "/:id");
 }
 
 export function redactLabel(rawLabel: string, maxLength = 48): string {

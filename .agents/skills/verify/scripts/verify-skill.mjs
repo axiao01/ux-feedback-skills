@@ -1281,16 +1281,31 @@ async function driveEventContract(manifest) {
 		const helpers = loadSchemaHelpers(sharedSchemaMd);
 		const normUuid = helpers.normalizeRoute("/orders/550e8400-e29b-41d4-a716-446655440000?token=x#frag");
 		const normOid = helpers.normalizeRoute("/users/507f1f77bcf86cd799439011?tab=billing");
+		const normNum = helpers.normalizeRoute("/orders/12345");
+		const normVersionedNum = helpers.normalizeRoute("/v2/orders/42?sort=asc");
 		const normEmpty = helpers.normalizeRoute("");
 		const redEmail = helpers.redactLabel("Contact alice@example.com now");
 		const redUuid = helpers.redactLabel("ID 550e8400-e29b-41d4-a716-446655440000");
 		const redBearer = helpers.redactLabel("Auth Bearer tok_abc.123");
 		const redDigits = helpers.redactLabel("Order 1234567890 ready");
 		const redLong = helpers.redactLabel("  " + "a".repeat(80) + "   ");
-		helperSanitizeObserved = { normUuid, normOid, normEmpty, redEmail, redUuid, redBearer, redDigits, redLongLen: redLong.length };
+		helperSanitizeObserved = {
+			normUuid,
+			normOid,
+			normNum,
+			normVersionedNum,
+			normEmpty,
+			redEmail,
+			redUuid,
+			redBearer,
+			redDigits,
+			redLongLen: redLong.length,
+		};
 		helperSanitizeOk =
 			normUuid === "/orders/:id" &&
 			normOid === "/users/:id" &&
+			normNum === "/orders/:id" &&
+			normVersionedNum === "/v2/orders/:id" &&
 			normEmpty === "/" &&
 			!redEmail.includes("alice@example.com") &&
 			redEmail.includes("[redacted]") &&
@@ -1622,8 +1637,15 @@ async function driveTrackerIntegration(manifest) {
 				const firstObs = observers[0];
 				const firstTimer = [...timers.values()][0];
 				const firedDelay = firstTimer?.ms;
+				const attrFilter = firstObs?.opts?.attributeFilter;
+				const attrFilterOk =
+					Array.isArray(attrFilter) &&
+					attrFilter.includes("aria-expanded") &&
+					attrFilter.includes("disabled") &&
+					!attrFilter.includes("class") &&
+					!attrFilter.includes("style");
 				firstTimer?.fn();
-				const noMutOk = deadEmits === 1 && firedDelay === 400 && firstObs?.disconnected === true;
+				const noMutOk = deadEmits === 1 && firedDelay === 400 && attrFilterOk && firstObs?.disconnected === true;
 
 				timers.clear();
 				observers.length = 0;
@@ -1661,7 +1683,7 @@ async function driveTrackerIntegration(manifest) {
 				deadClickResults.push({
 					skill: skill.name,
 					pass: noMutOk && mutCancelsOk && interactiveOk && scrimOk,
-					observed: { noMutOk, mutCancelsOk, interactiveOk, scrimOk },
+					observed: { noMutOk, attrFilterOk, mutCancelsOk, interactiveOk, scrimOk },
 				});
 			} catch (err) {
 				deadClickResults.push({ skill: skill.name, pass: false, error: err.message });
@@ -1702,9 +1724,34 @@ async function driveTrackerIntegration(manifest) {
 					thresholdMs: 250,
 					maxPerSession: 2,
 				});
+				const expectedTrackId =
+					skill.name === "vuetify-ux-feedback" ? "checkout.postal-code" : "pricing.toggle-annual";
+				const mockPerfTarget =
+					skill.name === "vuetify-ux-feedback"
+						? {
+								closest(sel) {
+									if (sel === ".v-input") {
+										return {
+											querySelector: (q) =>
+												q === "[data-track]"
+													? { getAttribute: (name) => (name === "data-track" ? expectedTrackId : null) }
+													: null,
+										};
+									}
+									return null;
+								},
+							}
+						: {
+								closest(sel) {
+									if (sel === "[data-track]") {
+										return { getAttribute: (name) => (name === "data-track" ? expectedTrackId : null) };
+									}
+									return null;
+								},
+							};
 				lastObs.cb({
 					getEntries: () => [
-						{ duration: 320, name: "click" },
+						{ duration: 320, name: "click", target: mockPerfTarget },
 						{ duration: 80, name: "keydown" },
 						{ duration: 410, name: "pointerup" },
 						{ duration: 500, name: "click" },
@@ -1733,7 +1780,9 @@ async function driveTrackerIntegration(manifest) {
 					emitted.length === 2 &&
 					emitted[0].durationMs === 320 &&
 					emitted[0].interactionName === "click" &&
+					emitted[0].trackId === expectedTrackId &&
 					emitted[1].durationMs === 410 &&
+					emitted[1].trackId === undefined &&
 					lastObs.disconnected === true &&
 					noopOk;
 				inpPerfResults.push({ skill: skill.name, pass, observed: { emitted, disconnected: lastObs?.disconnected, noopOk } });
