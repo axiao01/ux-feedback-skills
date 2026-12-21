@@ -148,7 +148,7 @@ All four skills share the same event contract defined in [shared/event-schema.md
 | `form_abandon` | Users who interact with a form and leave without completing submission. |
 | `js_error` | Uncaught client runtime errors and framework error boundary captures. |
 | `api_error` | Failed backend API requests with sanitized status code and normalized endpoint metadata. |
-| `perf_slow` | Slow route transitions or interactions exceeding latency thresholds. |
+| `perf_slow` | Slow route transitions or interactions captured automatically via `PerformanceObserver` (`event` entries exceeding latency thresholds, capped per session). |
 | `custom` | Optional project-specific events that follow the same allowlisted scalar `meta` rules. |
 
 ## Privacy and guardrails
@@ -157,7 +157,7 @@ All four skills share the same event contract defined in [shared/event-schema.md
 - **Automatic redaction and opt-out markers.** Strips email-like strings, UUIDs, and 6+ digit numbers from labels. Omits labels completely inside any element (or ancestor) marked `data-ux-private`.
 - **Anonymous sessions.** Uses a random `sessionId` stored in `sessionStorage` without attaching user identities or raw IP addresses.
 - **Explicit kill switch and consent.** Skips initialization unless the framework env var is `"true"` and app consent grants analytics permission.
-- **Strict ingest caps.** Rejects non-JSON payloads, request bodies over 64 KB, and batches over 50 events. Truncates `trackId`, `selector`, `label`, and `meta` values, and clamps client timestamps to within ±5 minutes of server time.
+- **Strict ingest caps and abuse protection.** Rejects untrusted or `"null"` origins (`403`), enforces bounded per-client rate limiting with `Retry-After` (`429`, dropped silently by clients), rejects non-JSON payloads, request bodies over 64 KB, and batches over 50 events, truncates `trackId`, `selector`, `label`, and `meta` values, and clamps client timestamps to within ±5 minutes of server time.
 - **Read-only, bounded analysis.** Mode 2 queries always filter by `timestamp` range with `$limit` or `LIMIT` and rank friction hotspots by unique `sessionId` count instead of raw event count.
 - **Human-in-the-loop edits.** Mode 2 presents code-backed suggestions first and waits for your selection before changing UI code.
 

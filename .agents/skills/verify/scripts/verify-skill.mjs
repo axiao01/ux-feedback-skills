@@ -1079,6 +1079,25 @@ async function driveSkillInstall(manifest) {
 	);
 }
 
+function loadSchemaHelpers(schemaMd) {
+	const helperBlock = extractFencedBlocks(schemaMd).find(
+		(b) =>
+			b.lang === "ts" &&
+			b.code.includes("normalizeRoute") &&
+			b.code.includes("redactLabel") &&
+			b.code.includes("isAllowedOrigin") &&
+			b.code.includes("createRateLimiter"),
+	);
+	if (!helperBlock) {
+		throw new Error("Canonical sanitization/guard helper ts block not found in event-schema.md");
+	}
+	const jsCode = stripTsSafe(helperBlock.code).replace(/^\s*export\s+/gm, "");
+	return vm.runInNewContext(
+		`${jsCode}\n({ normalizeRoute, redactLabel, isAllowedOrigin, createRateLimiter });`,
+		{ URL, Map, Set, Math, Date, String },
+	);
+}
+
 async function driveEventContract(manifest) {
 	const checks = [];
 	const check = (name, pass, observed, expected) => checks.push({ name, pass, observed, expected });
@@ -1254,6 +1273,112 @@ async function driveEventContract(manifest) {
 		"Within clamp window and unknown type dropped",
 	);
 
+	let helperSanitizeObserved = null;
+	let helperSanitizeOk = false;
+	let helperGuardsObserved = null;
+	let helperGuardsOk = false;
+	try {
+		const helpers = loadSchemaHelpers(sharedSchemaMd);
+		const normUuid = helpers.normalizeRoute("/orders/550e8400-e29b-41d4-a716-446655440000?token=x#frag");
+		const normOid = helpers.normalizeRoute("/users/507f1f77bcf86cd799439011?tab=billing");
+		const normNum = helpers.normalizeRoute("/orders/12345");
+		const normVersionedNum = helpers.normalizeRoute("/v2/orders/42?sort=asc");
+		const normEmpty = helpers.normalizeRoute("");
+		const redEmail = helpers.redactLabel("Contact alice@example.com now");
+		const redUuid = helpers.redactLabel("ID 550e8400-e29b-41d4-a716-446655440000");
+		const redBearer = helpers.redactLabel("Auth Bearer tok_abc.123");
+		const redDigits = helpers.redactLabel("Order 1234567890 ready");
+		const redLong = helpers.redactLabel("  " + "a".repeat(80) + "   ");
+		helperSanitizeObserved = {
+			normUuid,
+			normOid,
+			normNum,
+			normVersionedNum,
+			normEmpty,
+			redEmail,
+			redUuid,
+			redBearer,
+			redDigits,
+			redLongLen: redLong.length,
+		};
+		helperSanitizeOk =
+			normUuid === "/orders/:id" &&
+			normOid === "/users/:id" &&
+			normNum === "/orders/:id" &&
+			normVersionedNum === "/v2/orders/:id" &&
+			normEmpty === "/" &&
+			!redEmail.includes("alice@example.com") &&
+			redEmail.includes("[redacted]") &&
+			!redUuid.includes("550e8400") &&
+			redUuid.includes("[redacted]") &&
+			!redBearer.includes("tok_abc.123") &&
+			redBearer.includes("[redacted]") &&
+			!redDigits.includes("1234567890") &&
+			redDigits.includes("[redacted]") &&
+			redLong.length === 48;
+
+		const allowed = ["https://app.example.com"];
+		const originMatch = helpers.isAllowedOrigin("https://app.example.com", null, allowed);
+		const refererFallback = helpers.isAllowedOrigin(null, "https://app.example.com/checkout?a=1", allowed);
+		const untrustedOrigin = helpers.isAllowedOrigin("https://evil.example", "https://app.example.com", allowed);
+		const nullOrigin = helpers.isAllowedOrigin("null", "https://app.example.com", allowed);
+		const missingHeaders = helpers.isAllowedOrigin(null, null, allowed);
+
+		const rl = helpers.createRateLimiter(2, 1000, 3);
+		const r1 = rl.check("k1", 0);
+		const r2 = rl.check("k1", 100);
+		const r3 = rl.check("k1", 200);
+		const rReset = rl.check("k1", 1000);
+		const rlBound = helpers.createRateLimiter(5, 60_000, 2);
+		rlBound.check("a", 0);
+		rlBound.check("b", 10);
+		rlBound.check("c", 20);
+		// After adding "c" with maxKeys=2, oldest key "a" was evicted so checking "a" starts fresh with remaining=4.
+		const rEvicted = rlBound.check("a", 30);
+
+		helperGuardsObserved = {
+			originMatch,
+			refererFallback,
+			untrustedOrigin,
+			nullOrigin,
+			missingHeaders,
+			r1,
+			r2,
+			r3,
+			rReset,
+			rEvicted,
+		};
+		helperGuardsOk =
+			originMatch === true &&
+			refererFallback === true &&
+			untrustedOrigin === false &&
+			nullOrigin === false &&
+			missingHeaders === false &&
+			r1.allowed === true &&
+			r2.allowed === true &&
+			r3.allowed === false &&
+			r3.retryAfterSec >= 1 &&
+			rReset.allowed === true &&
+			rEvicted.allowed === true &&
+			rEvicted.remaining === 4;
+	} catch (err) {
+		helperSanitizeObserved = { error: err.message };
+		helperGuardsObserved = { error: err.message };
+	}
+
+	check(
+		"schema_helpers_sanitize_correctly",
+		helperSanitizeOk,
+		helperSanitizeObserved,
+		"normalizeRoute and redactLabel from shared/event-schema.md execute cleanly and sanitize inputs",
+	);
+	check(
+		"ingest_origin_and_rate_limit_guards",
+		helperGuardsOk,
+		helperGuardsObserved,
+		"isAllowedOrigin and createRateLimiter from shared/event-schema.md enforce allowlist, window reset, and maxKeys eviction",
+	);
+
 	return writeEvidence(
 		manifest,
 		"event-contract",
@@ -1329,6 +1454,10 @@ async function driveTrackerIntegration(manifest) {
 	let trackerTsCount = 0;
 	let vuetifySelectorEval = null;
 	let vuetifyTrackElResolved = null;
+	const rageClickResults = [];
+	const deadClickResults = [];
+	const inpPerfResults = [];
+	const silent429Results = [];
 
 	for (const skill of TARGET_SKILLS) {
 		const skillDir = manifest.installedSkillDirs[skill.name];
@@ -1345,13 +1474,16 @@ async function driveTrackerIntegration(manifest) {
 		}
 
 		const allTrackerBlocks = extractFencedBlocks(trackerMd);
+		let vuetifyInteractiveSource = "";
+		let helperBlockSource = null;
 		for (let i = 0; i < allTrackerBlocks.length; i += 1) {
 			const block = allTrackerBlocks[i];
 			if (block.lang === "ts") {
 				trackerTsCount += 1;
 				try {
 					const stripped = stripTsSafe(block.code);
-					if (skill.name === "vuetify-ux-feedback" && block.code.includes("VUETIFY_INTERACTIVE")) {
+					if (skill.name === "vuetify-ux-feedback" && block.code.includes("const VUETIFY_INTERACTIVE")) {
+						vuetifyInteractiveSource = stripped;
 						vuetifySelectorEval = vm.runInNewContext(`${stripped}\nVUETIFY_INTERACTIVE;`, {});
 					}
 					if (skill.name === "vuetify-ux-feedback" && block.code.includes("const trackEl")) {
@@ -1367,6 +1499,13 @@ async function driveTrackerIntegration(manifest) {
 						vuetifyTrackElResolved = vm.runInNewContext(`${stripped}\ntrackEl;`, {
 							target: mockTarget,
 						});
+					}
+					if (
+						block.code.includes("createRageClickDetector") &&
+						block.code.includes("observeDeadClick") &&
+						block.code.includes("observeSlowInteractions")
+					) {
+						helperBlockSource = stripped.replace(/^\s*export\s+/gm, "");
 					}
 				} catch (err) {
 					trackerTsErrors.push({ skill: skill.name, lang: "ts", block: i, message: err.message });
@@ -1388,6 +1527,278 @@ async function driveTrackerIntegration(manifest) {
 				}
 			}
 		}
+
+		if (!helperBlockSource) {
+			rageClickResults.push({ skill: skill.name, pass: false, error: "helper ts block missing" });
+			deadClickResults.push({ skill: skill.name, pass: false, error: "helper ts block missing" });
+			inpPerfResults.push({ skill: skill.name, pass: false, error: "helper ts block missing" });
+		} else {
+			const combinedPrefix =
+				skill.name === "vuetify-ux-feedback" ? `${vuetifyInteractiveSource}\n` : "";
+			try {
+				const { createRageClickDetector } = vm.runInNewContext(
+					`${combinedPrefix}${helperBlockSource}\n({ createRageClickDetector });`,
+					{
+						Map,
+						Math,
+						Date,
+						MutationObserver: undefined,
+						PerformanceObserver: undefined,
+						document: { body: null },
+						setTimeout,
+						clearTimeout,
+					},
+				);
+				const det = createRageClickDetector();
+				const c1 = det.recordClick("btn-a", 10, 10, 0);
+				const c2 = det.recordClick("btn-a", 12, 12, 200);
+				const c3 = det.recordClick("btn-a", 15, 10, 400);
+				const c4Debounce = det.recordClick("btn-a", 15, 10, 500);
+				const f1 = det.recordClick("btn-far", 0, 0, 1000);
+				const f2 = det.recordClick("btn-far", 40, 0, 1100);
+				const f3 = det.recordClick("btn-far", 80, 0, 1200);
+				const s1 = det.recordClick("btn-slow", 0, 0, 1000);
+				const s2 = det.recordClick("btn-slow", 0, 0, 1900);
+				const s3 = det.recordClick("btn-slow", 0, 0, 2800);
+				const a1 = det.recordClick("btn-a", 10, 10, 2500);
+				const a2 = det.recordClick("btn-a", 12, 12, 2600);
+				const a3 = det.recordClick("btn-a", 14, 10, 2700);
+				const pass =
+					c1 === false &&
+					c2 === false &&
+					c3 === true &&
+					c4Debounce === false &&
+					f1 === false &&
+					f2 === false &&
+					f3 === false &&
+					s1 === false &&
+					s2 === false &&
+					s3 === false &&
+					a1 === false &&
+					a2 === false &&
+					a3 === true;
+				rageClickResults.push({
+					skill: skill.name,
+					pass,
+					observed: { c1, c2, c3, c4Debounce, f3, s3, a3 },
+				});
+			} catch (err) {
+				rageClickResults.push({ skill: skill.name, pass: false, error: err.message });
+			}
+
+			try {
+				let nextTimerId = 1;
+				const timers = new Map();
+				const observers = [];
+				class MockMutationObserver {
+					constructor(cb) {
+						this.cb = cb;
+						this.disconnected = false;
+						observers.push(this);
+					}
+					observe(root, opts) {
+						this.root = root;
+						this.opts = opts;
+					}
+					disconnect() {
+						this.disconnected = true;
+					}
+					trigger() {
+						if (!this.disconnected) this.cb([]);
+					}
+				}
+				const fakeSetTimeout = (fn, ms) => {
+					const id = nextTimerId++;
+					timers.set(id, { fn, ms });
+					return id;
+				};
+				const fakeClearTimeout = (id) => {
+					timers.delete(id);
+				};
+				const { observeDeadClick } = vm.runInNewContext(
+					`${combinedPrefix}${helperBlockSource}\n({ observeDeadClick });`,
+					{
+						Map,
+						Math,
+						Date,
+						MutationObserver: MockMutationObserver,
+						PerformanceObserver: undefined,
+						document: { body: { nodeType: 1 } },
+						setTimeout: fakeSetTimeout,
+						clearTimeout: fakeClearTimeout,
+					},
+				);
+
+				const makeTarget = (matchFn) => ({ closest: (sel) => (matchFn(sel) ? {} : null) });
+				let deadEmits = 0;
+				observeDeadClick(makeTarget(() => false), () => {
+					deadEmits += 1;
+				});
+				const firstObs = observers[0];
+				const firstTimer = [...timers.values()][0];
+				const firedDelay = firstTimer?.ms;
+				const attrFilter = firstObs?.opts?.attributeFilter;
+				const attrFilterOk =
+					Array.isArray(attrFilter) &&
+					attrFilter.includes("aria-expanded") &&
+					attrFilter.includes("disabled") &&
+					!attrFilter.includes("class") &&
+					!attrFilter.includes("style");
+				firstTimer?.fn();
+				const noMutOk = deadEmits === 1 && firedDelay === 400 && attrFilterOk && firstObs?.disconnected === true;
+
+				timers.clear();
+				observers.length = 0;
+				let mutEmits = 0;
+				observeDeadClick(makeTarget(() => false), () => {
+					mutEmits += 1;
+				});
+				observers[0]?.trigger();
+				for (const t of [...timers.values()]) t.fn();
+				const mutCancelsOk = mutEmits === 0 && timers.size === 0 && observers[0]?.disconnected === true;
+
+				timers.clear();
+				observers.length = 0;
+				let interactiveEmits = 0;
+				const interactiveMatch =
+					skill.name === "vuetify-ux-feedback"
+						? (sel) => sel.includes(".v-btn")
+						: (sel) => sel.includes("button");
+				observeDeadClick(makeTarget(interactiveMatch), () => {
+					interactiveEmits += 1;
+				});
+				const interactiveOk = interactiveEmits === 0 && observers.length === 0 && timers.size === 0;
+
+				let scrimOk = true;
+				if (skill.name === "vuetify-ux-feedback") {
+					timers.clear();
+					observers.length = 0;
+					let scrimEmits = 0;
+					observeDeadClick(makeTarget((sel) => sel === ".v-overlay__scrim"), () => {
+						scrimEmits += 1;
+					});
+					scrimOk = scrimEmits === 0 && observers.length === 0 && timers.size === 0;
+				}
+
+				deadClickResults.push({
+					skill: skill.name,
+					pass: noMutOk && mutCancelsOk && interactiveOk && scrimOk,
+					observed: { noMutOk, attrFilterOk, mutCancelsOk, interactiveOk, scrimOk },
+				});
+			} catch (err) {
+				deadClickResults.push({ skill: skill.name, pass: false, error: err.message });
+			}
+
+			try {
+				let lastObs = null;
+				class MockPerfObserver {
+					constructor(cb) {
+						this.cb = cb;
+						this.disconnected = false;
+						lastObs = this;
+					}
+					observe(opts) {
+						this.opts = opts;
+					}
+					disconnect() {
+						this.disconnected = true;
+					}
+				}
+				MockPerfObserver.supportedEntryTypes = ["event"];
+
+				const { observeSlowInteractions } = vm.runInNewContext(
+					`${combinedPrefix}${helperBlockSource}\n({ observeSlowInteractions });`,
+					{
+						Map,
+						Math,
+						Date,
+						MutationObserver: undefined,
+						PerformanceObserver: MockPerfObserver,
+						document: { body: null },
+						setTimeout,
+						clearTimeout,
+					},
+				);
+				const emitted = [];
+				const stop = observeSlowInteractions((entry) => emitted.push(entry), {
+					thresholdMs: 250,
+					maxPerSession: 2,
+				});
+				const expectedTrackId =
+					skill.name === "vuetify-ux-feedback" ? "checkout.postal-code" : "pricing.toggle-annual";
+				const mockPerfTarget =
+					skill.name === "vuetify-ux-feedback"
+						? {
+								closest(sel) {
+									if (sel === ".v-input") {
+										return {
+											querySelector: (q) =>
+												q === "[data-track]"
+													? { getAttribute: (name) => (name === "data-track" ? expectedTrackId : null) }
+													: null,
+										};
+									}
+									return null;
+								},
+							}
+						: {
+								closest(sel) {
+									if (sel === "[data-track]") {
+										return { getAttribute: (name) => (name === "data-track" ? expectedTrackId : null) };
+									}
+									return null;
+								},
+							};
+				lastObs.cb({
+					getEntries: () => [
+						{ duration: 320, name: "click", target: mockPerfTarget },
+						{ duration: 80, name: "keydown" },
+						{ duration: 410, name: "pointerup" },
+						{ duration: 500, name: "click" },
+					],
+				});
+				stop();
+
+				const { observeSlowInteractions: observeNoPerf } = vm.runInNewContext(
+					`${combinedPrefix}${helperBlockSource}\n({ observeSlowInteractions });`,
+					{
+						Map,
+						Math,
+						Date,
+						MutationObserver: undefined,
+						PerformanceObserver: undefined,
+						document: { body: null },
+						setTimeout,
+						clearTimeout,
+					},
+				);
+				const noopCleanup = observeNoPerf(() => {});
+				const noopOk = typeof noopCleanup === "function";
+				if (noopOk) noopCleanup();
+
+				const pass =
+					emitted.length === 2 &&
+					emitted[0].durationMs === 320 &&
+					emitted[0].interactionName === "click" &&
+					emitted[0].trackId === expectedTrackId &&
+					emitted[1].durationMs === 410 &&
+					emitted[1].trackId === undefined &&
+					lastObs.disconnected === true &&
+					noopOk;
+				inpPerfResults.push({ skill: skill.name, pass, observed: { emitted, disconnected: lastObs?.disconnected, noopOk } });
+			} catch (err) {
+				inpPerfResults.push({ skill: skill.name, pass: false, error: err.message });
+			}
+		}
+
+		const mentions429 = /\b429\b/.test(trackerMd);
+		const mentionsSilentDrop = /silent/i.test(trackerMd) && /without retrying/i.test(trackerMd);
+		const mentionsPerfObserver = trackerMd.includes("PerformanceObserver");
+		silent429Results.push({
+			skill: skill.name,
+			pass: mentions429 && mentionsSilentDrop && mentionsPerfObserver,
+			observed: { mentions429, mentionsSilentDrop, mentionsPerfObserver },
+		});
 
 		const blocks = allTrackerBlocks.filter((b) => b.lang === req.lang);
 		const joined = blocks.map((b) => b.code).join("\n");
@@ -1436,19 +1847,61 @@ async function driveTrackerIntegration(manifest) {
 		"VUETIFY_INTERACTIVE contains core classes and trackEl resolves .v-input fallback",
 	);
 	check("cross_doc_identifiers_consistent", crossDocMismatches.length === 0, crossDocMismatches, []);
+	check(
+		"all_trackers_rage_click_verified",
+		rageClickResults.length === 4 && rageClickResults.every((r) => r.pass),
+		rageClickResults,
+		"All 4 trackers pass rage-click burst, radius, window, and 2s debounce checks in node:vm",
+	);
+	check(
+		"all_trackers_dead_click_verified",
+		deadClickResults.length === 4 && deadClickResults.every((r) => r.pass),
+		deadClickResults,
+		"All 4 trackers pass dead-click timeout, mutation cancel, interactive skip, and Vuetify scrim checks in node:vm",
+	);
+	check(
+		"all_trackers_inp_perf_slow_verified",
+		inpPerfResults.length === 4 && inpPerfResults.every((r) => r.pass),
+		inpPerfResults,
+		"All 4 trackers pass PerformanceObserver threshold, maxPerSession cap, and missing-API no-op checks in node:vm",
+	);
+	check(
+		"all_trackers_handle_429_silently",
+		silent429Results.length === 4 && silent429Results.every((r) => r.pass),
+		silent429Results,
+		"All 4 trackers document silent HTTP 429 drops without retrying and PerformanceObserver capture",
+	);
 
-	// Probe disposable local POST /api/ux-telemetry server using limits extracted from shared/event-schema.md.
+	// Probe disposable local POST /api/ux-telemetry server using limits and guards extracted from shared/event-schema.md.
 	const schemaMd = fs.readFileSync(path.join(manifest.stagedSharedDir, "event-schema.md"), "utf8");
 	const allowedTypes = new Set(extractEventTypesFromSchema(schemaMd));
 	const limits = extractSchemaLimits(schemaMd);
+	const { isAllowedOrigin, createRateLimiter } = loadSchemaHelpers(schemaMd);
+	const rateLimiter = createRateLimiter(10, 60_000);
 	const maxBytes = (limits.maxBodyKb || 64) * 1024;
 	const ingestedPath = path.join(manifest.stagingDir, "ingested-events.json");
 	const persisted = [];
+	let allowedOrigin = "";
 
 	const server = http.createServer((req, res) => {
 		if (req.method !== "POST" || req.url !== "/api/ux-telemetry") {
 			res.writeHead(404, { "Content-Type": "application/json" });
 			res.end(JSON.stringify({ error: "not_found" }));
+			return;
+		}
+		if (!isAllowedOrigin(req.headers.origin ?? null, req.headers.referer ?? null, [allowedOrigin])) {
+			res.writeHead(403, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ error: "forbidden_origin" }));
+			return;
+		}
+		const clientKey = String(req.headers["x-test-client"] || req.socket.remoteAddress || "unknown");
+		const limitStatus = rateLimiter.check(clientKey);
+		if (!limitStatus.allowed) {
+			res.writeHead(429, {
+				"Content-Type": "application/json",
+				"Retry-After": String(limitStatus.retryAfterSec),
+			});
+			res.end(JSON.stringify({ error: "rate_limited" }));
 			return;
 		}
 		const chunks = [];
@@ -1496,14 +1949,19 @@ async function driveTrackerIntegration(manifest) {
 		server.once("error", reject);
 		server.listen(0, "127.0.0.1", () => resolve(server.address().port));
 	});
+	allowedOrigin = `http://127.0.0.1:${port}`;
 
-	const postIngest = async (rawBody) => {
+	const postIngest = async (rawBody, extraHeaders = {}) => {
 		const response = await fetch(`http://127.0.0.1:${port}/api/ux-telemetry`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: { "Content-Type": "application/json", Origin: allowedOrigin, ...extraHeaders },
 			body: rawBody,
 		});
-		return { status: response.status, json: await response.json() };
+		return {
+			status: response.status,
+			retryAfter: response.headers.get("retry-after"),
+			json: await response.json(),
+		};
 	};
 
 	try {
@@ -1553,6 +2011,18 @@ async function driveTrackerIntegration(manifest) {
 				})),
 			}),
 		);
+		const untrustedOriginRes = await postIngest(JSON.stringify({ events: [] }), {
+			Origin: "https://evil.example",
+		});
+		const rateStatuses = [];
+		let rateLimitedRes = null;
+		for (let i = 0; i < 11; i += 1) {
+			const res = await postIngest(JSON.stringify({ events: [] }), {
+				"x-test-client": "rate-test",
+			});
+			rateStatuses.push(res.status);
+			if (i === 10) rateLimitedRes = res;
+		}
 
 		const stored = JSON.parse(fs.readFileSync(ingestedPath, "utf8"));
 		check("ingest_valid_batch_accepted", validRes.status === 202 && validRes.json.accepted === 2, validRes, {
@@ -1571,6 +2041,15 @@ async function driveTrackerIntegration(manifest) {
 		check("ingest_rejects_non_json", badJsonRes.status === 400, badJsonRes.status, 400);
 		check("ingest_rejects_oversize_body", oversizeRes.status === 413, oversizeRes.status, 413);
 		check("ingest_rejects_over_batch_limit", overBatchRes.status === 400, overBatchRes.status, 400);
+		check("ingest_rejects_untrusted_origin", untrustedOriginRes.status === 403, untrustedOriginRes.status, 403);
+		check(
+			"ingest_enforces_rate_limit_429",
+			rateStatuses.slice(0, 10).every((s) => s === 202) &&
+				rateLimitedRes?.status === 429 &&
+				Number(rateLimitedRes?.retryAfter) >= 1,
+			{ rateStatuses, eleventhRetryAfter: rateLimitedRes?.retryAfter },
+			"First 10 requests accepted (202), 11th returns 429 with numeric Retry-After >= 1",
+		);
 	} finally {
 		await new Promise((resolve) => server.close(resolve));
 	}
