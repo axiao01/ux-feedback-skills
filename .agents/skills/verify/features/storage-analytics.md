@@ -11,7 +11,8 @@ Mode 2 queries `ux_events` through bounded, read-only MongoDB aggregations or AN
 - `storage-timelines` executes the extracted Sample Timelines snippet and proves `perf_slow` parity with Pipeline 1 plus the `8`-session cap, `40`-step slice cap, and chronological order.
 - `storage-loops` executes the extracted Back-Navigation Loops pipeline and verifies `/cart -> /checkout` (`10` sessions), `/checkout -> /cart` (`4` sessions), and `/legacy` exclusion.
 - `storage-sql-parity` executes the extracted SQL DDL, all four ANSI SQL Mode 2 queries, and the retention `DELETE` query against an in-memory `node:sqlite` (`DatabaseSync`) database, verifying index creation, `perf_slow` parity with MongoDB Pipeline 1, result parity, `8`-session / `40`-step bounds, zero Mode 2 mutations, and deletion of only out-of-window `/legacy` rows.
-- `storage-readonly-and-templates` confirms zero dataset mutations and verifies Mode 2 report template fields plus `<20 sessions` guidance across all four `SKILL.md` files.
+- `storage-readonly-and-templates` confirms zero dataset mutations and verifies Mode 2 report template fields (`Delta vs. prior window`, `--compare-prev`, `ux-report.mjs`) plus `<20 sessions` guidance across all four `SKILL.md` files.
+- `storage-ux-report-cli` validates both MongoDB and SQL `scripts/ux-report.mjs` ES module templates via `node --check`, confirms required CLI flags, `COMPARE_HOTSPOT_LIMIT`, `REPEATABLE READ READ ONLY` snapshot isolation on SQL, and read-only env vars with zero write statements, and executes `buildComparisonWindows`, `computeHotspotDeltas`, and `formatDeltaLine` in `node:vm` across all delta statuses (including `possibly_new` and `possibly_resolved` under cap truncation), per-row `lowSample` guards, zero-session safety, and `<20 sessions` low-confidence boundaries.
 
 ## How to get to it (user POV)
 
@@ -26,8 +27,8 @@ Preconditions:
 - `node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-storage` exited `0` and seeded 10 `/checkout` friction sessions (`sess-long` with 46 events), 1 noisy `/pricing` session with 15 rage clicks, and 30-day-old `/legacy` events.
 - `node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-storage` exited `0` with `"ok": true`.
 
-- **Execute extracted index, pipeline, and SQL code.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --run-id verify-storage`. Exit code is `0`, stdout prints `"ok": true`, and all 20 checks pass.
-- **Inspect aggregation and SQL proof.** Read `<artifactsDir>/storage-analytics.json` and `<artifactsDir>/storage-analytics.log`. The JSON output confirms MongoDB and SQL `/checkout` `rage_click` (`10` unique sessions, `10` events) outranks `/pricing` (`1` unique session, `15` events), `returnedTimelines: 8`, `longSessionStepCount: 40`, `chronological: true`, zero Mode 2 mutations, and retention deletion of exactly the `2` `/legacy` rows.
+- **Execute extracted index, pipeline, SQL, and delta CLI code.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --run-id verify-storage`. Exit code is `0`, stdout prints `"ok": true`, and all 24 checks pass.
+- **Inspect aggregation, SQL, and delta CLI proof.** Read `<artifactsDir>/storage-analytics.json` and `<artifactsDir>/storage-analytics.log`. The JSON output confirms MongoDB and SQL `/checkout` `rage_click` (`10` unique sessions, `10` events) outranks `/pricing` (`1` unique session, `15` events), `returnedTimelines: 8`, `longSessionStepCount: 40`, `chronological: true`, zero Mode 2 mutations, retention deletion of exactly the `2` `/legacy` rows, both `ux-report.mjs` templates pass `node --check`, disjoint 14-day comparison windows reject invalid `--days`, and `computeHotspotDeltas` computes all five statuses accurately.
 - **Clean up staging.** Run `node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-storage`. Stdout reports `"stagingRemoved": true` and lists `storage-analytics.json` and `storage-analytics.log` under `survivingArtifacts`.
 
 ## Gotchas

@@ -400,4 +400,894 @@ LIMIT 25;
 
 ## Local Read-Only Analysis Script (Recommended)
 
-When instrumenting a project in Mode 1, consider adding a small read-only script (e.g., `scripts/ux-report.mjs` or `npm run ux:report -- --days 14`) that connects using the app's configured read-only DB URI (e.g., `MONGODB_URI`) and prints compact JSON/Markdown summaries to stdout. That makes Mode 2 fast, repeatable, and safe across Devin, Codex, Antigravity, and Factory Droid.
+When instrumenting a project in Mode 1, consider adding a self-contained read-only script at `scripts/ux-report.mjs` (wired to `"ux:report": "node scripts/ux-report.mjs"` in `package.json`). It connects using a read-only DB URI, enforces bounded date windows and row limits, and prints compact Markdown or JSON to stdout. That makes Mode 2 analysis and post-fix before-vs-after verification fast, repeatable, and safe across Devin, Codex, Antigravity, and Factory Droid.
+
+### CLI Flags & Output Contract
+
+| Flag | Default | Validation and behavior |
+| --- | --- | --- |
+| `--days <n>` | `14` | Integer from `1` to `90`. Defines the current window `[now - days, now]`. |
+| `--compare-prev` | `false` | Queries the immediately preceding disjoint window of equal length and prints hotspot deltas. |
+| `--format <markdown\|json>` | `markdown` | Selects human-readable Markdown or machine-readable JSON on stdout. |
+| `--route <path>` | (none) | Optional exact route filter applied to hotspot, route, loop, and `totalSessions` queries. Scoping `totalSessions` intentionally triggers the `<20 sessions` low-confidence warning when that route has small traffic. |
+
+Exit non-zero (with a concise error on stderr) if the required DB URI env var is unset or any CLI flag is invalid. When either the current or comparison window contains fewer than 20 unique sessions, emit a low-confidence warning banner in Markdown and `"lowConfidence": true` in JSON.
+
+### Comparison Window & Delta Contract
+
+Use disjoint inclusive windows so MongoDB (`$gte` / `$lte`) and SQL (`>=` / `<=`) never double-count boundary events. Share this contract across adapters and verification tests:
+
+```ts
+export interface UxWindowRange {
+  days: number;
+  from: Date;
+  to: Date;
+  prevFrom: Date;
+  prevTo: Date;
+}
+
+export interface UxHotspotRow {
+  route: string;
+  type: string;
+  target: string | null;
+  deviceClass: string;
+  eventCount: number;
+  uniqueSessions: number;
+}
+
+export type UxDeltaStatus =
+  | "new"
+  | "resolved"
+  | "possibly_new"
+  | "possibly_resolved"
+  | "improved"
+  | "regressed"
+  | "unchanged";
+
+export interface UxHotspotDelta {
+  route: string;
+  type: string;
+  target: string | null;
+  deviceClass: string;
+  currentSessions: number;
+  prevSessions: number;
+  currentEventCount: number;
+  prevEventCount: number;
+  currentRatePct: number;
+  prevRatePct: number;
+  deltaPctPoints: number;
+  lowSample: boolean;
+  status: UxDeltaStatus;
+}
+
+export interface UxDeltaOptions {
+  /** Query limit used for current and previous hotspot lists. Marks missing rows as possibly_new/possibly_resolved when a list hits this cap. */
+  hotspotLimit?: number;
+  /** Minimum max(currentSessions, prevSessions) required before classifying improved/regressed (default 5). */
+  minRowSessions?: number;
+}
+
+export interface UxComparisonSummary {
+  currentTotalSessions: number;
+  prevTotalSessions: number;
+  lowConfidence: boolean;
+  possiblyTruncated: boolean;
+  hotspotLimit: number | null;
+  deltas: UxHotspotDelta[];
+}
+
+export function buildComparisonWindows(days: number, now: Date = new Date()): UxWindowRange {
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    throw new RangeError(`--days must be an integer between 1 and 90 (received ${days})`);
+  }
+  const spanMs = days * 86_400_000;
+  const to = new Date(now.getTime());
+  const from = new Date(to.getTime() - spanMs);
+  const prevFrom = new Date(from.getTime() - spanMs);
+  const prevTo = new Date(from.getTime() - 1);
+  return { days, from, to, prevFrom, prevTo };
+}
+
+export function computeHotspotDeltas(
+  current: UxHotspotRow[],
+  previous: UxHotspotRow[],
+  currentTotalSessions: number,
+  prevTotalSessions: number,
+  options: UxDeltaOptions = {},
+): UxComparisonSummary {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
+  const round1 = (n: number): number => Math.round(n * 10) / 10;
+  const ratePct = (sessions: number, total: number): number =>
+    total <= 0 ? 0 : round1((sessions / total) * 100);
+  const keyOf = (row: UxHotspotRow): string =>
+    `${row.route}|${row.type}|${row.target ?? "(none)"}|${row.deviceClass}`;
+
+  const curMap = new Map<string, UxHotspotRow>();
+  for (const row of current) curMap.set(keyOf(row), row);
+
+  const prevMap = new Map<string, UxHotspotRow>();
+  for (const row of previous) prevMap.set(keyOf(row), row);
+
+  const keys = new Set<string>([...curMap.keys(), ...prevMap.keys()]);
+  const deltas: UxHotspotDelta[] = [];
+
+  for (const key of keys) {
+    const cur = curMap.get(key);
+    const prev = prevMap.get(key);
+    const sample = cur ?? prev!;
+    const currentSessions = cur?.uniqueSessions ?? 0;
+    const prevSessions = prev?.uniqueSessions ?? 0;
+    const currentEventCount = cur?.eventCount ?? 0;
+    const prevEventCount = prev?.eventCount ?? 0;
+    const currentRatePct = ratePct(currentSessions, currentTotalSessions);
+    const prevRatePct = ratePct(prevSessions, prevTotalSessions);
+    const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
+
+    let status: UxDeltaStatus;
+    if (prevSessions === 0 && currentSessions > 0) {
+      status = prevTruncated ? "possibly_new" : "new";
+    } else if (currentSessions === 0 && prevSessions > 0) {
+      status = currentTruncated ? "possibly_resolved" : "resolved";
+    } else if (lowSample) {
+      status = "unchanged";
+    } else if (deltaPctPoints < -0.5) {
+      status = "improved";
+    } else if (deltaPctPoints > 0.5) {
+      status = "regressed";
+    } else {
+      status = "unchanged";
+    }
+
+    deltas.push({
+      route: sample.route,
+      type: sample.type,
+      target: sample.target ?? null,
+      deviceClass: sample.deviceClass,
+      currentSessions,
+      prevSessions,
+      currentEventCount,
+      prevEventCount,
+      currentRatePct,
+      prevRatePct,
+      deltaPctPoints,
+      lowSample,
+      status,
+    });
+  }
+
+  deltas.sort((a, b) => {
+    const maxDiff =
+      Math.max(b.currentSessions, b.prevSessions) -
+      Math.max(a.currentSessions, a.prevSessions);
+    if (maxDiff !== 0) return maxDiff;
+    return Math.abs(b.deltaPctPoints) - Math.abs(a.deltaPctPoints);
+  });
+
+  return {
+    currentTotalSessions,
+    prevTotalSessions,
+    lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
+    deltas,
+  };
+}
+
+export function formatDeltaLine(d: UxHotspotDelta): string {
+  const target = d.target ?? "(none)";
+  const sign = d.deltaPctPoints > 0 ? "+" : "";
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
+}
+```
+
+### MongoDB Read-Only Report Script (`scripts/ux-report.mjs`)
+
+Copy this self-contained ES module into `scripts/ux-report.mjs` for projects using the official `mongodb` Node driver. Prefer a read-only database user in `MONGODB_READONLY_URI`.
+
+```mjs
+#!/usr/bin/env node
+import { MongoClient } from "mongodb";
+
+const DISPLAY_HOTSPOT_LIMIT = 25;
+const COMPARE_HOTSPOT_LIMIT = 200;
+
+const FRICTION_TYPES = [
+  "rage_click",
+  "dead_click",
+  "form_error",
+  "form_abandon",
+  "js_error",
+  "api_error",
+  "perf_slow",
+];
+
+function parseArgs(argv) {
+  const opts = { days: 14, comparePrev: false, format: "markdown", route: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--compare-prev") {
+      opts.comparePrev = true;
+    } else if (arg === "--days") {
+      const raw = argv[++i];
+      if (!raw || !/^\d+$/.test(raw)) {
+        throw new Error(`Invalid --days value: ${raw ?? "(missing)"}`);
+      }
+      opts.days = Number(raw);
+    } else if (arg === "--format") {
+      const raw = argv[++i];
+      if (raw !== "markdown" && raw !== "json") {
+        throw new Error(`Invalid --format value: ${raw ?? "(missing)"}. Use markdown or json.`);
+      }
+      opts.format = raw;
+    } else if (arg === "--route") {
+      const raw = argv[++i];
+      if (!raw || raw.startsWith("--")) {
+        throw new Error("Missing value for --route.");
+      }
+      opts.route = raw;
+    } else {
+      throw new Error(`Unknown flag: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function buildComparisonWindows(days, now = new Date()) {
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    throw new RangeError(`--days must be an integer between 1 and 90 (received ${days})`);
+  }
+  const spanMs = days * 86_400_000;
+  const to = new Date(now.getTime());
+  const from = new Date(to.getTime() - spanMs);
+  const prevFrom = new Date(from.getTime() - spanMs);
+  const prevTo = new Date(from.getTime() - 1);
+  return { days, from, to, prevFrom, prevTo };
+}
+
+function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions, options = {}) {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
+  const round1 = (n) => Math.round(n * 10) / 10;
+  const ratePct = (sessions, total) => (total <= 0 ? 0 : round1((sessions / total) * 100));
+  const keyOf = (row) => `${row.route}|${row.type}|${row.target ?? "(none)"}|${row.deviceClass}`;
+
+  const curMap = new Map(current.map((row) => [keyOf(row), row]));
+  const prevMap = new Map(previous.map((row) => [keyOf(row), row]));
+  const keys = new Set([...curMap.keys(), ...prevMap.keys()]);
+  const deltas = [];
+
+  for (const key of keys) {
+    const cur = curMap.get(key);
+    const prev = prevMap.get(key);
+    const sample = cur ?? prev;
+    const currentSessions = cur?.uniqueSessions ?? 0;
+    const prevSessions = prev?.uniqueSessions ?? 0;
+    const currentEventCount = cur?.eventCount ?? 0;
+    const prevEventCount = prev?.eventCount ?? 0;
+    const currentRatePct = ratePct(currentSessions, currentTotalSessions);
+    const prevRatePct = ratePct(prevSessions, prevTotalSessions);
+    const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
+
+    let status;
+    if (prevSessions === 0 && currentSessions > 0) status = prevTruncated ? "possibly_new" : "new";
+    else if (currentSessions === 0 && prevSessions > 0) status = currentTruncated ? "possibly_resolved" : "resolved";
+    else if (lowSample) status = "unchanged";
+    else if (deltaPctPoints < -0.5) status = "improved";
+    else if (deltaPctPoints > 0.5) status = "regressed";
+    else status = "unchanged";
+
+    deltas.push({
+      route: sample.route,
+      type: sample.type,
+      target: sample.target ?? null,
+      deviceClass: sample.deviceClass,
+      currentSessions,
+      prevSessions,
+      currentEventCount,
+      prevEventCount,
+      currentRatePct,
+      prevRatePct,
+      deltaPctPoints,
+      lowSample,
+      status,
+    });
+  }
+
+  deltas.sort((a, b) => {
+    const maxDiff =
+      Math.max(b.currentSessions, b.prevSessions) -
+      Math.max(a.currentSessions, a.prevSessions);
+    if (maxDiff !== 0) return maxDiff;
+    return Math.abs(b.deltaPctPoints) - Math.abs(a.deltaPctPoints);
+  });
+
+  return {
+    currentTotalSessions,
+    prevTotalSessions,
+    lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
+    deltas,
+  };
+}
+
+function formatDeltaLine(d) {
+  const target = d.target ?? "(none)";
+  const sign = d.deltaPctPoints > 0 ? "+" : "";
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
+}
+
+async function queryWindow(col, from, to, route, hotspotLimit) {
+  const baseMatch = { timestamp: { $gte: from, $lte: to } };
+  if (route) baseMatch.route = route;
+
+  const [sessionCountRows, hotspots, routes, loops] = await Promise.all([
+    col
+      .aggregate([
+        { $match: baseMatch },
+        { $group: { _id: "$sessionId" } },
+        { $count: "totalSessions" },
+      ])
+      .toArray(),
+    col
+      .aggregate([
+        { $match: { ...baseMatch, type: { $in: FRICTION_TYPES } } },
+        {
+          $group: {
+            _id: {
+              route: "$route",
+              type: "$type",
+              target: { $ifNull: ["$target.trackId", { $ifNull: ["$target.selector", "$meta.fieldName"] }] },
+              deviceClass: "$viewport.deviceClass",
+            },
+            eventCount: { $sum: 1 },
+            sessions: { $addToSet: "$sessionId" },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            route: "$_id.route",
+            type: "$_id.type",
+            target: "$_id.target",
+            deviceClass: "$_id.deviceClass",
+            eventCount: 1,
+            uniqueSessions: { $size: "$sessions" },
+          },
+        },
+        { $sort: { uniqueSessions: -1, eventCount: -1 } },
+        { $limit: hotspotLimit },
+      ])
+      .toArray(),
+    col
+      .aggregate([
+        { $match: { ...baseMatch, type: "page_view" } },
+        {
+          $group: {
+            _id: "$route",
+            views: { $sum: 1 },
+            sessions: { $addToSet: "$sessionId" },
+            avgDurationMs: { $avg: "$durationMs" },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            route: "$_id",
+            views: 1,
+            uniqueSessions: { $size: "$sessions" },
+            avgDurationMs: { $round: ["$avgDurationMs", 0] },
+          },
+        },
+        { $sort: { uniqueSessions: -1, views: -1 } },
+        { $limit: 25 },
+      ])
+      .toArray(),
+    col
+      .aggregate([
+        { $match: { ...baseMatch, type: "page_view", prevRoute: { $ne: null } } },
+        {
+          $group: {
+            _id: { from: "$prevRoute", to: "$route" },
+            transitions: { $sum: 1 },
+            sessions: { $addToSet: "$sessionId" },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            from: "$_id.from",
+            to: "$_id.to",
+            transitions: 1,
+            uniqueSessions: { $size: "$sessions" },
+          },
+        },
+        { $sort: { uniqueSessions: -1, transitions: -1 } },
+        { $limit: 25 },
+      ])
+      .toArray(),
+  ]);
+
+  return {
+    totalSessions: sessionCountRows[0]?.totalSessions ?? 0,
+    hotspots,
+    routes,
+    loops,
+  };
+}
+
+function renderMarkdown(report) {
+  const lines = [];
+  const label = report.comparePrev
+    ? `last ${report.days} days (${report.current.totalSessions} vs. ${report.previous.totalSessions} sessions)`
+    : `last ${report.days} days (${report.current.totalSessions} sessions)`;
+  lines.push(`## UX Telemetry Report (${label})`);
+  if (report.route) lines.push(`Route filter: \`${report.route}\``);
+  if (report.lowConfidence) {
+    lines.push("");
+    lines.push("> Low statistical confidence: fewer than 20 sessions in one or more windows. Treat rankings as directional only.");
+  }
+
+  lines.push("");
+  lines.push("### Top Friction Hotspots");
+  if (report.current.hotspots.length === 0) {
+    lines.push("- None in this window.");
+  } else {
+    for (const h of report.current.hotspots.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
+      const target = h.target ?? "(none)";
+      const rate = report.current.totalSessions > 0
+        ? ((h.uniqueSessions / report.current.totalSessions) * 100).toFixed(1)
+        : "0.0";
+      lines.push(
+        `- \`${h.type}\` on \`${target}\` (\`${h.route}\`, \`${h.deviceClass}\`): ${h.uniqueSessions}/${report.current.totalSessions} sessions (${rate}%, ${h.eventCount} events)`,
+      );
+    }
+  }
+
+  if (report.comparison) {
+    lines.push("");
+    lines.push("### Delta vs. Prior Window");
+    if (report.comparison.possiblyTruncated) {
+      lines.push(
+        `> Note: one or both windows hit the ${report.comparison.hotspotLimit}-hotspot query cap. Items marked possibly_new or possibly_resolved may have crossed the rank cutoff.`,
+      );
+    }
+    if (report.comparison.deltas.length === 0) {
+      lines.push("- No hotspots in either window.");
+    } else {
+      for (const d of report.comparison.deltas.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
+        lines.push(`- ${formatDeltaLine(d)}`);
+      }
+    }
+  }
+
+  lines.push("");
+  lines.push("### Route Traffic");
+  for (const r of report.current.routes) {
+    lines.push(`- \`${r.route}\`: ${r.uniqueSessions} sessions, ${r.views} views, avg ${r.avgDurationMs ?? 0}ms`);
+  }
+
+  lines.push("");
+  lines.push("### Back-Navigation Loops");
+  for (const l of report.current.loops) {
+    lines.push(`- \`${l.from}\` -> \`${l.to}\`: ${l.uniqueSessions} sessions (${l.transitions} transitions)`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const windows = buildComparisonWindows(opts.days);
+  const uri = process.env.MONGODB_READONLY_URI || process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error("Missing MONGODB_READONLY_URI (or MONGODB_URI).");
+  }
+
+  const hotspotLimit = opts.comparePrev ? COMPARE_HOTSPOT_LIMIT : DISPLAY_HOTSPOT_LIMIT;
+  const client = new MongoClient(uri, { readPreference: "secondaryPreferred" });
+  try {
+    await client.connect();
+    const col = client.db().collection("ux_events");
+    const current = await queryWindow(col, windows.from, windows.to, opts.route, hotspotLimit);
+    const previous = opts.comparePrev
+      ? await queryWindow(col, windows.prevFrom, windows.prevTo, opts.route, hotspotLimit)
+      : null;
+    const comparison = previous
+      ? computeHotspotDeltas(
+          current.hotspots,
+          previous.hotspots,
+          current.totalSessions,
+          previous.totalSessions,
+          { hotspotLimit },
+        )
+      : null;
+    const lowConfidence = comparison
+      ? comparison.lowConfidence
+      : current.totalSessions < 20;
+
+    const report = {
+      days: opts.days,
+      route: opts.route,
+      comparePrev: opts.comparePrev,
+      lowConfidence,
+      windows: {
+        from: windows.from.toISOString(),
+        to: windows.to.toISOString(),
+        prevFrom: opts.comparePrev ? windows.prevFrom.toISOString() : null,
+        prevTo: opts.comparePrev ? windows.prevTo.toISOString() : null,
+      },
+      current,
+      previous,
+      comparison,
+    };
+
+    if (opts.format === "json") {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(renderMarkdown(report));
+    }
+  } finally {
+    await client.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err.message || err);
+  process.exit(1);
+});
+```
+
+### SQL Read-Only Report Script (`scripts/ux-report.mjs`)
+
+Copy this self-contained ES module into `scripts/ux-report.mjs` for PostgreSQL projects using `pg`. Every query runs inside a `BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` transaction that rolls back on exit so all queries read one frozen MVCC snapshot and PostgreSQL enforces read-only execution. Prefer a read-only role in `DATABASE_READONLY_URL`.
+
+```mjs
+#!/usr/bin/env node
+import pg from "pg";
+
+const { Pool } = pg;
+const DISPLAY_HOTSPOT_LIMIT = 25;
+const COMPARE_HOTSPOT_LIMIT = 200;
+
+function parseArgs(argv) {
+  const opts = { days: 14, comparePrev: false, format: "markdown", route: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--compare-prev") {
+      opts.comparePrev = true;
+    } else if (arg === "--days") {
+      const raw = argv[++i];
+      if (!raw || !/^\d+$/.test(raw)) {
+        throw new Error(`Invalid --days value: ${raw ?? "(missing)"}`);
+      }
+      opts.days = Number(raw);
+    } else if (arg === "--format") {
+      const raw = argv[++i];
+      if (raw !== "markdown" && raw !== "json") {
+        throw new Error(`Invalid --format value: ${raw ?? "(missing)"}. Use markdown or json.`);
+      }
+      opts.format = raw;
+    } else if (arg === "--route") {
+      const raw = argv[++i];
+      if (!raw || raw.startsWith("--")) {
+        throw new Error("Missing value for --route.");
+      }
+      opts.route = raw;
+    } else {
+      throw new Error(`Unknown flag: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function buildComparisonWindows(days, now = new Date()) {
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    throw new RangeError(`--days must be an integer between 1 and 90 (received ${days})`);
+  }
+  const spanMs = days * 86_400_000;
+  const to = new Date(now.getTime());
+  const from = new Date(to.getTime() - spanMs);
+  const prevFrom = new Date(from.getTime() - spanMs);
+  const prevTo = new Date(from.getTime() - 1);
+  return { days, from, to, prevFrom, prevTo };
+}
+
+function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions, options = {}) {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
+  const round1 = (n) => Math.round(n * 10) / 10;
+  const ratePct = (sessions, total) => (total <= 0 ? 0 : round1((sessions / total) * 100));
+  const keyOf = (row) => `${row.route}|${row.type}|${row.target ?? "(none)"}|${row.deviceClass}`;
+
+  const curMap = new Map(current.map((row) => [keyOf(row), row]));
+  const prevMap = new Map(previous.map((row) => [keyOf(row), row]));
+  const keys = new Set([...curMap.keys(), ...prevMap.keys()]);
+  const deltas = [];
+
+  for (const key of keys) {
+    const cur = curMap.get(key);
+    const prev = prevMap.get(key);
+    const sample = cur ?? prev;
+    const currentSessions = cur?.uniqueSessions ?? 0;
+    const prevSessions = prev?.uniqueSessions ?? 0;
+    const currentEventCount = cur?.eventCount ?? 0;
+    const prevEventCount = prev?.eventCount ?? 0;
+    const currentRatePct = ratePct(currentSessions, currentTotalSessions);
+    const prevRatePct = ratePct(prevSessions, prevTotalSessions);
+    const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
+
+    let status;
+    if (prevSessions === 0 && currentSessions > 0) status = prevTruncated ? "possibly_new" : "new";
+    else if (currentSessions === 0 && prevSessions > 0) status = currentTruncated ? "possibly_resolved" : "resolved";
+    else if (lowSample) status = "unchanged";
+    else if (deltaPctPoints < -0.5) status = "improved";
+    else if (deltaPctPoints > 0.5) status = "regressed";
+    else status = "unchanged";
+
+    deltas.push({
+      route: sample.route,
+      type: sample.type,
+      target: sample.target ?? null,
+      deviceClass: sample.deviceClass,
+      currentSessions,
+      prevSessions,
+      currentEventCount,
+      prevEventCount,
+      currentRatePct,
+      prevRatePct,
+      deltaPctPoints,
+      lowSample,
+      status,
+    });
+  }
+
+  deltas.sort((a, b) => {
+    const maxDiff =
+      Math.max(b.currentSessions, b.prevSessions) -
+      Math.max(a.currentSessions, a.prevSessions);
+    if (maxDiff !== 0) return maxDiff;
+    return Math.abs(b.deltaPctPoints) - Math.abs(a.deltaPctPoints);
+  });
+
+  return {
+    currentTotalSessions,
+    prevTotalSessions,
+    lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
+    deltas,
+  };
+}
+
+function formatDeltaLine(d) {
+  const target = d.target ?? "(none)";
+  const sign = d.deltaPctPoints > 0 ? "+" : "";
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
+}
+
+async function queryWindow(client, from, to, route, hotspotLimit) {
+  const params = route ? [from.toISOString(), to.toISOString(), route] : [from.toISOString(), to.toISOString()];
+  const routeClause = route ? "AND route = $3" : "";
+  const hotspotParams = [...params, hotspotLimit];
+  const limitPlaceholder = `$${hotspotParams.length}`;
+
+  const totalRes = await client.query(
+    `SELECT COUNT(DISTINCT session_id) AS total_sessions
+     FROM ux_events
+     WHERE timestamp >= $1 AND timestamp <= $2 ${routeClause};`,
+    params,
+  );
+  const hotspotRes = await client.query(
+    `SELECT
+       route,
+       type,
+       COALESCE(target_track_id, target_selector, field_name) AS target,
+       device_class,
+       COUNT(*) AS event_count,
+       COUNT(DISTINCT session_id) AS unique_sessions
+     FROM ux_events
+     WHERE timestamp >= $1
+       AND timestamp <= $2
+       ${routeClause}
+       AND type IN ('rage_click', 'dead_click', 'form_error', 'form_abandon', 'js_error', 'api_error', 'perf_slow')
+     GROUP BY route, type, COALESCE(target_track_id, target_selector, field_name), device_class
+     ORDER BY unique_sessions DESC, event_count DESC
+     LIMIT ${limitPlaceholder};`,
+    hotspotParams,
+  );
+  const routeRes = await client.query(
+    `SELECT
+       route,
+       COUNT(*) AS views,
+       COUNT(DISTINCT session_id) AS unique_sessions,
+       CAST(ROUND(AVG(duration_ms)) AS INTEGER) AS avg_duration_ms
+     FROM ux_events
+     WHERE timestamp >= $1
+       AND timestamp <= $2
+       ${routeClause}
+       AND type = 'page_view'
+     GROUP BY route
+     ORDER BY unique_sessions DESC, views DESC
+     LIMIT 25;`,
+    params,
+  );
+  const loopRes = await client.query(
+    `SELECT
+       prev_route AS from_route,
+       route AS to_route,
+       COUNT(*) AS transitions,
+       COUNT(DISTINCT session_id) AS unique_sessions
+     FROM ux_events
+     WHERE timestamp >= $1
+       AND timestamp <= $2
+       ${routeClause}
+       AND type = 'page_view'
+       AND prev_route IS NOT NULL
+     GROUP BY prev_route, route
+     ORDER BY unique_sessions DESC, transitions DESC
+     LIMIT 25;`,
+    params,
+  );
+
+  return {
+    totalSessions: Number(totalRes.rows[0]?.total_sessions ?? 0),
+    hotspots: hotspotRes.rows.map((r) => ({
+      route: r.route,
+      type: r.type,
+      target: r.target ?? null,
+      deviceClass: r.device_class,
+      eventCount: Number(r.event_count),
+      uniqueSessions: Number(r.unique_sessions),
+    })),
+    routes: routeRes.rows.map((r) => ({
+      route: r.route,
+      views: Number(r.views),
+      uniqueSessions: Number(r.unique_sessions),
+      avgDurationMs: r.avg_duration_ms === null ? null : Number(r.avg_duration_ms),
+    })),
+    loops: loopRes.rows.map((r) => ({
+      from: r.from_route,
+      to: r.to_route,
+      transitions: Number(r.transitions),
+      uniqueSessions: Number(r.unique_sessions),
+    })),
+  };
+}
+
+function renderMarkdown(report) {
+  const lines = [];
+  const label = report.comparePrev
+    ? `last ${report.days} days (${report.current.totalSessions} vs. ${report.previous.totalSessions} sessions)`
+    : `last ${report.days} days (${report.current.totalSessions} sessions)`;
+  lines.push(`## UX Telemetry Report (${label})`);
+  if (report.route) lines.push(`Route filter: \`${report.route}\``);
+  if (report.lowConfidence) {
+    lines.push("");
+    lines.push("> Low statistical confidence: fewer than 20 sessions in one or more windows. Treat rankings as directional only.");
+  }
+
+  lines.push("");
+  lines.push("### Top Friction Hotspots");
+  if (report.current.hotspots.length === 0) {
+    lines.push("- None in this window.");
+  } else {
+    for (const h of report.current.hotspots.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
+      const target = h.target ?? "(none)";
+      const rate = report.current.totalSessions > 0
+        ? ((h.uniqueSessions / report.current.totalSessions) * 100).toFixed(1)
+        : "0.0";
+      lines.push(
+        `- \`${h.type}\` on \`${target}\` (\`${h.route}\`, \`${h.deviceClass}\`): ${h.uniqueSessions}/${report.current.totalSessions} sessions (${rate}%, ${h.eventCount} events)`,
+      );
+    }
+  }
+
+  if (report.comparison) {
+    lines.push("");
+    lines.push("### Delta vs. Prior Window");
+    if (report.comparison.possiblyTruncated) {
+      lines.push(
+        `> Note: one or both windows hit the ${report.comparison.hotspotLimit}-hotspot query cap. Items marked possibly_new or possibly_resolved may have crossed the rank cutoff.`,
+      );
+    }
+    if (report.comparison.deltas.length === 0) {
+      lines.push("- No hotspots in either window.");
+    } else {
+      for (const d of report.comparison.deltas.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
+        lines.push(`- ${formatDeltaLine(d)}`);
+      }
+    }
+  }
+
+  lines.push("");
+  lines.push("### Route Traffic");
+  for (const r of report.current.routes) {
+    lines.push(`- \`${r.route}\`: ${r.uniqueSessions} sessions, ${r.views} views, avg ${r.avgDurationMs ?? 0}ms`);
+  }
+
+  lines.push("");
+  lines.push("### Back-Navigation Loops");
+  for (const l of report.current.loops) {
+    lines.push(`- \`${l.from}\` -> \`${l.to}\`: ${l.uniqueSessions} sessions (${l.transitions} transitions)`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const windows = buildComparisonWindows(opts.days);
+  const connectionString = process.env.DATABASE_READONLY_URL || process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("Missing DATABASE_READONLY_URL (or DATABASE_URL).");
+  }
+
+  const hotspotLimit = opts.comparePrev ? COMPARE_HOTSPOT_LIMIT : DISPLAY_HOTSPOT_LIMIT;
+  const pool = new Pool({ connectionString });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const current = await queryWindow(client, windows.from, windows.to, opts.route, hotspotLimit);
+    const previous = opts.comparePrev
+      ? await queryWindow(client, windows.prevFrom, windows.prevTo, opts.route, hotspotLimit)
+      : null;
+    await client.query("ROLLBACK");
+
+    const comparison = previous
+      ? computeHotspotDeltas(
+          current.hotspots,
+          previous.hotspots,
+          current.totalSessions,
+          previous.totalSessions,
+          { hotspotLimit },
+        )
+      : null;
+    const lowConfidence = comparison
+      ? comparison.lowConfidence
+      : current.totalSessions < 20;
+
+    const report = {
+      days: opts.days,
+      route: opts.route,
+      comparePrev: opts.comparePrev,
+      lowConfidence,
+      windows: {
+        from: windows.from.toISOString(),
+        to: windows.to.toISOString(),
+        prevFrom: opts.comparePrev ? windows.prevFrom.toISOString() : null,
+        prevTo: opts.comparePrev ? windows.prevTo.toISOString() : null,
+      },
+      current,
+      previous,
+      comparison,
+    };
+
+    if (opts.format === "json") {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(renderMarkdown(report));
+    }
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    client.release();
+    await pool.end();
+  }
+}
+
+main().catch((err) => {
+  console.error(err.message || err);
+  process.exit(1);
+});
+```

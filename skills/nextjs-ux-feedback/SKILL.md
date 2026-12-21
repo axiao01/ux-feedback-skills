@@ -55,6 +55,7 @@ Read [references/storage-adapters.md](./references/storage-adapters.md) and impl
 - Keep ingestion and querying behind a thin module (`lib/ux-telemetry/store.ts`) exposing `saveEvents(events)`, `getFrictionHotspots`, `getRouteMetrics`, and `getSampleFrictionSessions`.
 - For **MongoDB** (`mongodb` or `mongoose`), store documents in a dedicated `ux_events` collection with a **TTL index** on `timestamp` (default 30 to 90 days) and compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`.
 - For SQL/ORM stacks (Prisma, Drizzle, Postgres, etc.), add an indexed `ux_events` table and a retention/cleanup mechanism.
+- Optionally copy the read-only `scripts/ux-report.mjs` script from [references/storage-adapters.md](./references/storage-adapters.md) (`npm run ux:report -- --days 14 --compare-prev`) for fast, repeatable Mode 2 runs.
 
 ### 5. Verify Instrumentation
 Before finishing Mode 1:
@@ -67,7 +68,7 @@ Before finishing Mode 1:
 ## Mode 2: Analyze Live Telemetry & Suggest UX Improvements
 
 ### 1. Query Aggregated Summaries Without Dumping Raw Collections
-Read [references/storage-adapters.md](./references/storage-adapters.md) and query the telemetry store using bounded, read-only aggregations (e.g., MongoDB aggregation pipelines or SQL `GROUP BY` queries) over an explicit time window (default: last 7 or 14 days).
+Read [references/storage-adapters.md](./references/storage-adapters.md) and query the telemetry store using bounded, read-only aggregations (e.g., MongoDB aggregation pipelines or SQL `GROUP BY` queries) over an explicit time window (default: last 7 or 14 days). When `scripts/ux-report.mjs` is present, run `node scripts/ux-report.mjs --days 14 --format markdown` (or add `--compare-prev` after shipping a fix).
 
 Collect these 5 views:
 1. **Friction hotspots:** Top `(route, type, target)` pairs ranked by unique `sessionId` count (not just raw event count, so one user doesn't skew priorities).
@@ -76,7 +77,7 @@ Collect these 5 views:
 4. **Reliability & speed:** Top `js_error`, `api_error`, and `perf_slow` routes/actions.
 5. **Representative timelines:** 5 to 10 anonymized, bounded session timelines from the highest-friction routes to understand *sequence* (what the user tried before giving up).
 
-If sample sizes are very small (e.g., <20 sessions), explicitly call out low statistical confidence in your report.
+If sample sizes are very small (e.g., <20 sessions in any single or compared window), explicitly call out low statistical confidence in your report.
 
 ### 2. Map Evidence Back to Next.js Code
 For each top friction finding:
@@ -92,10 +93,13 @@ Output a concise, decision-ready report structured as:
 ```markdown
 ## UX Telemetry Report (<date range>, <N> sessions)
 
+> Low statistical confidence: fewer than 20 sessions in one or more windows. Treat rankings as directional only.
+
 ### Top Findings & Suggestions
 
 1. **[High] <Short problem title> - `<route>`**
    - **Evidence:** <X> of <Y> sessions (<Z>%) triggered `<event type>` on `<data-track / selector>` (mostly `<mobile|desktop>`).
+   - **Delta vs. prior window (optional, with `--compare-prev`):** <e.g., `rage_click` rate 17.9% -> 2.1% (-15.8pp, improved) across 184 vs. 176 sessions.>
    - **Code location:** `<path/to/Component.tsx>`
    - **Likely root cause:** <Concrete diagnosis grounded in the component code.>
    - **Suggested UI/UX change:** <Specific, minimal change to make.>
@@ -107,8 +111,8 @@ End by asking the user which numbered suggestions they want implemented.
 ### 4. Implement Approved Changes & Define Verification
 Once the user selects items to implement:
 - Make focused, minimal UI/UX changes in the Next.js components.
-- Ensure interactive elements keep or improve `data-track` attributes so before/after comparisons remain valid.
-- Run typecheck/build/tests and summarize what metrics to re-check in the database after deploying.
+- Ensure interactive elements keep or improve `data-track` attributes so before/after hotspot keys stay comparable.
+- Run typecheck/build/tests, then verify after deploy with `node scripts/ux-report.mjs --days 7 --compare-prev --format markdown` against the stated target metric and confirm adjacent actions did not regress.
 
 ---
 

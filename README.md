@@ -121,7 +121,7 @@ The agent runs read-only aggregations and returns a report like this before edit
 Which numbered suggestions would you like implemented?
 ```
 
-Pick the numbered items you want shipped. The agent applies minimal component edits while keeping `data-track` attributes intact so you can compare before and after metrics.
+Pick the numbered items you want shipped. The agent applies minimal component edits while keeping `data-track` attributes intact so you can verify post-fix impact with `node scripts/ux-report.mjs --days 7 --compare-prev --format markdown` (see the MongoDB and SQL templates in [shared/storage-adapters.md](shared/storage-adapters.md)).
 
 ## What gets tracked
 
@@ -157,7 +157,9 @@ Each skill wires telemetry into the database your project already runs and never
 - **MongoDB (first-class reference).** Works with `mongodb` and `mongoose`. Uses a dedicated `ux_events` collection with a 60-day TTL index on `timestamp`, compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`, and four read-only aggregation pipelines for hotspots, route metrics, friction session timelines, and back-navigation loops.
 - **SQL & ORM adapters (PostgreSQL, Prisma, Drizzle, SQLite).** Provides parity with MongoDB: `ux_events` DDL and indexes, Prisma and Drizzle (`pgTable`) schema snippets, a parameterized 60-day retention `DELETE` query, and four ANSI SQL read-only Mode 2 queries verified in CI against `node:sqlite`. Postgres-specific dialect details (`TIMESTAMPTZ` and interval syntax) are documented alongside the portable queries.
 
-See [shared/storage-adapters.md](shared/storage-adapters.md) for the full adapter interface, index definitions, and aggregation pipelines.
+- **Read-only CLI report script (`scripts/ux-report.mjs`).** Includes self-contained MongoDB and PostgreSQL (`pg`) reference scripts supporting `--days`, `--compare-prev`, `--format <markdown|json>`, and `--route` for deterministic Mode 2 analysis and post-fix before-vs-after verification.
+
+See [shared/storage-adapters.md](shared/storage-adapters.md) for the full adapter interface, index definitions, aggregation pipelines, and `ux-report.mjs` templates.
 
 ## Maintaining shared contracts and running verification
 

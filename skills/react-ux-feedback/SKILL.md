@@ -63,6 +63,7 @@ Read [references/storage-adapters.md](./references/storage-adapters.md) and impl
 - Keep ingestion and querying behind a thin module (`lib/ux-telemetry/store.ts`) exposing `saveEvents(events)` and summary methods.
 - For MongoDB (`mongodb` or `mongoose`), store documents in `ux_events` with a TTL index on `timestamp` (default 30 to 90 days) and compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`.
 - For SQL stacks (Prisma, Drizzle, Postgres, SQLite), create an indexed `ux_events` table and a retention cleanup job.
+- Optionally copy the read-only `scripts/ux-report.mjs` script from [references/storage-adapters.md](./references/storage-adapters.md) (`npm run ux:report -- --days 14 --compare-prev`) for fast, repeatable Mode 2 runs.
 
 ### 5. Verify instrumentation
 
@@ -76,7 +77,7 @@ Before finishing Mode 1, complete these checks.
 
 ### 1. Query aggregated summaries
 
-Read [references/storage-adapters.md](./references/storage-adapters.md) and query the telemetry store using bounded, read-only aggregations over an explicit time window (default last 7 or 14 days). Never dump raw collections.
+Read [references/storage-adapters.md](./references/storage-adapters.md) and query the telemetry store using bounded, read-only aggregations over an explicit time window (default last 7 or 14 days). When `scripts/ux-report.mjs` is present, run `node scripts/ux-report.mjs --days 14 --format markdown` (or add `--compare-prev` after shipping a fix). Never dump raw collections.
 
 Collect these five views.
 
@@ -86,7 +87,7 @@ Collect these five views.
 4. **Reliability and speed.** Top `js_error`, `api_error`, and `perf_slow` routes and actions.
 5. **Representative timelines.** 5 to 10 anonymized, bounded session timelines from the highest-friction routes to see the event sequence.
 
-If sample sizes are small (for example `<20 sessions`), explicitly call out low statistical confidence in the report.
+If sample sizes are small (for example `<20 sessions` in any single or compared window), explicitly call out low statistical confidence in the report.
 
 ### 2. Map evidence back to React code
 
@@ -105,10 +106,13 @@ Output a concise report using this template.
 ```markdown
 ## UX Telemetry Report (<date range>, <N> sessions)
 
+> Low statistical confidence: fewer than 20 sessions in one or more windows. Treat rankings as directional only.
+
 ### Top Findings & Suggestions
 
 1. **[High] <Short problem title> - `<route>`**
    - **Evidence:** <X> of <Y> sessions (<Z>%) triggered `<event type>` on `<data-track / selector>` (mostly `<mobile|desktop>`).
+   - **Delta vs. prior window (optional, with `--compare-prev`):** <e.g., `rage_click` rate 17.9% -> 2.1% (-15.8pp, improved) across 184 vs. 176 sessions.>
    - **Code location:** `<path/to/Component.tsx>`
    - **Likely root cause:** <Concrete diagnosis grounded in the component code.>
    - **Suggested UI/UX change:** <Specific, minimal change to make.>
@@ -122,8 +126,8 @@ End by asking which numbered suggestions the user wants implemented.
 Once the user selects items:
 
 - Make focused, minimal edits in the React components.
-- Preserve or improve `data-track` attributes so before and after comparisons remain valid.
-- Run typecheck, build, and tests, then state which metrics to re-check after deployment.
+- Preserve or improve `data-track` attributes so before/after hotspot keys stay comparable.
+- Run typecheck, build, and tests, then verify after deploy with `node scripts/ux-report.mjs --days 7 --compare-prev --format markdown` against the stated target metric and confirm adjacent actions did not regress.
 
 ## Guardrails
 
