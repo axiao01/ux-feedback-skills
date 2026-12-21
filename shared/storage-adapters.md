@@ -195,13 +195,204 @@ db.ux_events.aggregate([
 
 ---
 
-## Other Databases (Postgres, Prisma, Drizzle, SQLite, Custom)
+## SQL & ORM Adapters (Postgres, Prisma, Drizzle, SQLite)
 
-When the project uses a non-MongoDB store, follow the same contract:
-- **Table schema:** `ux_events(event_id PRIMARY KEY, session_id, timestamp, type, route, prev_route, target_track_id, target_selector, device_class, duration_ms, meta_json)`.
-- **Indexes:** `(type, route, timestamp DESC)` and `(session_id, timestamp ASC)`.
-- **Retention:** Schedule a periodic `DELETE FROM ux_events WHERE timestamp < NOW() - INTERVAL '60 days'` (or partition by month).
-- **Analysis queries:** Mirror the 4 MongoDB aggregations above using `GROUP BY route, type, COALESCE(target_track_id, target_selector), device_class` and `COUNT(DISTINCT session_id)` with `LIMIT 25`.
+Use the same `UxTelemetryStore` contract with a dedicated `ux_events` table. Store `timestamp` in UTC (`TIMESTAMPTZ` in PostgreSQL, or ISO-8601 UTC `TEXT` in SQLite) and map `event.meta?.fieldName ?? null` into `field_name` so `COALESCE(target_track_id, target_selector, field_name)` stays portable ANSI SQL.
+
+### Table & Indexes (`ux_events`)
+
+Run this DDL once in a migration or setup script:
+
+```sql
+CREATE TABLE IF NOT EXISTS ux_events (
+  event_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  timestamp TIMESTAMPTZ NOT NULL,
+  type TEXT NOT NULL,
+  route TEXT NOT NULL,
+  prev_route TEXT,
+  target_track_id TEXT,
+  target_selector TEXT,
+  field_name TEXT,
+  device_class TEXT NOT NULL,
+  duration_ms INTEGER,
+  meta_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_ux_events_type_route_ts
+  ON ux_events (type, route, timestamp DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ux_events_session_ts
+  ON ux_events (session_id, timestamp ASC);
+```
+
+### Prisma Schema Snippet
+
+```prisma
+model UxEvent {
+  eventId        String   @id @map("event_id")
+  sessionId      String   @map("session_id")
+  timestamp      DateTime
+  type           String
+  route          String
+  prevRoute      String?  @map("prev_route")
+  targetTrackId  String?  @map("target_track_id")
+  targetSelector String?  @map("target_selector")
+  fieldName      String?  @map("field_name")
+  deviceClass    String   @map("device_class")
+  durationMs     Int?     @map("duration_ms")
+  metaJson       String?  @map("meta_json")
+
+  @@index([type, route, timestamp(sort: Desc)], map: "idx_ux_events_type_route_ts")
+  @@index([sessionId, timestamp(sort: Asc)], map: "idx_ux_events_session_ts")
+  @@map("ux_events")
+}
+```
+
+### Drizzle Schema Snippet (`pgTable`)
+
+```ts
+import { index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+
+export const uxEvents = pgTable(
+  "ux_events",
+  {
+    eventId: text("event_id").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    timestamp: timestamp("timestamp", { withTimezone: true }).notNull(),
+    type: text("type").notNull(),
+    route: text("route").notNull(),
+    prevRoute: text("prev_route"),
+    targetTrackId: text("target_track_id"),
+    targetSelector: text("target_selector"),
+    fieldName: text("field_name"),
+    deviceClass: text("device_class").notNull(),
+    durationMs: integer("duration_ms"),
+    metaJson: text("meta_json"),
+  },
+  (table) => [
+    index("idx_ux_events_type_route_ts").on(
+      table.type,
+      table.route,
+      table.timestamp.desc(),
+    ),
+    index("idx_ux_events_session_ts").on(table.sessionId, table.timestamp.asc()),
+  ],
+);
+```
+
+### Retention Cleanup
+
+Schedule a periodic job (or monthly table partitioning) to delete rows older than 60 days. Pass a UTC timestamp 60 days prior as `:cutoff_ts` (for example `NOW() - INTERVAL '60 days'` in PostgreSQL, or an ISO-8601 UTC string in app code or SQLite):
+
+```sql
+DELETE FROM ux_events
+WHERE timestamp < :cutoff_ts;
+```
+
+### Mode 2 SQL Queries (Read-Only)
+
+These ANSI SQL queries use named parameters (`:from_ts`, `:to_ts`, `:target_route`) and run identically on PostgreSQL 12+ and SQLite 3.25+.
+
+#### 1. Top Friction Hotspots (Ranked by Unique Affected Sessions)
+
+```sql
+SELECT
+  route,
+  type,
+  COALESCE(target_track_id, target_selector, field_name) AS target,
+  device_class,
+  COUNT(*) AS event_count,
+  COUNT(DISTINCT session_id) AS unique_sessions
+FROM ux_events
+WHERE timestamp >= :from_ts
+  AND timestamp <= :to_ts
+  AND type IN ('rage_click', 'dead_click', 'form_error', 'form_abandon', 'js_error', 'api_error', 'perf_slow')
+GROUP BY route, type, COALESCE(target_track_id, target_selector, field_name), device_class
+ORDER BY unique_sessions DESC, event_count DESC
+LIMIT 25;
+```
+
+#### 2. Route Traffic & Dwell Time
+
+```sql
+SELECT
+  route,
+  COUNT(*) AS views,
+  COUNT(DISTINCT session_id) AS unique_sessions,
+  CAST(ROUND(AVG(duration_ms)) AS INTEGER) AS avg_duration_ms
+FROM ux_events
+WHERE timestamp >= :from_ts
+  AND timestamp <= :to_ts
+  AND type = 'page_view'
+GROUP BY route
+ORDER BY unique_sessions DESC, views DESC
+LIMIT 25;
+```
+
+#### 3. Sample Anonymized Friction Session Timelines
+
+Select up to 8 most recently affected sessions for `:target_route`, then return up to 40 chronological steps per session:
+
+```sql
+WITH friction_sessions AS (
+  SELECT
+    session_id,
+    MAX(timestamp) AS last_friction_at
+  FROM ux_events
+  WHERE timestamp >= :from_ts
+    AND timestamp <= :to_ts
+    AND route = :target_route
+    AND type IN ('rage_click', 'dead_click', 'form_error', 'form_abandon', 'js_error', 'api_error', 'perf_slow')
+  GROUP BY session_id
+  ORDER BY last_friction_at DESC
+  LIMIT 8
+),
+ranked_steps AS (
+  SELECT
+    e.session_id,
+    e.timestamp AS t,
+    e.type,
+    e.route,
+    COALESCE(e.target_track_id, e.target_selector) AS target,
+    e.duration_ms,
+    e.meta_json,
+    ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.timestamp ASC) AS step_num
+  FROM ux_events e
+  INNER JOIN friction_sessions fs ON fs.session_id = e.session_id
+  WHERE e.timestamp >= :from_ts
+    AND e.timestamp <= :to_ts
+)
+SELECT
+  session_id,
+  t,
+  type,
+  route,
+  target,
+  duration_ms,
+  meta_json
+FROM ranked_steps
+WHERE step_num <= 40
+ORDER BY session_id ASC, t ASC;
+```
+
+#### 4. Back-Navigation Loops
+
+```sql
+SELECT
+  prev_route AS from_route,
+  route AS to_route,
+  COUNT(*) AS transitions,
+  COUNT(DISTINCT session_id) AS unique_sessions
+FROM ux_events
+WHERE timestamp >= :from_ts
+  AND timestamp <= :to_ts
+  AND type = 'page_view'
+  AND prev_route IS NOT NULL
+GROUP BY prev_route, route
+ORDER BY unique_sessions DESC, transitions DESC
+LIMIT 25;
+```
 
 ## Local Read-Only Analysis Script (Recommended)
 
