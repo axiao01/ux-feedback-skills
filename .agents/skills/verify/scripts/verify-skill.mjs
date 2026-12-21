@@ -392,7 +392,7 @@ function cmdLaunch(flags) {
 	console.log(JSON.stringify({ ok: true, status: "ready", ...manifest }, null, 2));
 }
 
-function cmdDoctor(flags) {
+async function cmdDoctor(flags) {
 	const runId = validateRunId(flags["run-id"]);
 	const manifest = loadRunManifest(runId);
 	const checks = [];
@@ -405,6 +405,21 @@ function cmdDoctor(flags) {
 		typeof moduleApi.stripTypeScriptTypes === "function",
 		`${process.version} (stripTypeScriptTypes=${typeof moduleApi.stripTypeScriptTypes})`,
 		"Node >= 22 with module.stripTypeScriptTypes",
+	);
+	let sqliteAvailable = false;
+	let sqliteObserved = "unavailable";
+	try {
+		const { DatabaseSync } = await loadSqliteSafe();
+		sqliteAvailable = typeof DatabaseSync === "function";
+		sqliteObserved = `${process.version} (DatabaseSync=${typeof DatabaseSync})`;
+	} catch (err) {
+		sqliteObserved = `${process.version} (${err.message})`;
+	}
+	addCheck(
+		"node_sqlite_available",
+		sqliteAvailable,
+		sqliteObserved,
+		"Node >= 22 with node:sqlite DatabaseSync",
 	);
 	addCheck(
 		"repo_root_match",
@@ -535,7 +550,10 @@ function extractFencedBlocks(markdown) {
 	const regex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
 	let match;
 	while ((match = regex.exec(markdown)) !== null) {
-		blocks.push({ lang: match[1].toLowerCase(), code: match[2] });
+		const preceding = markdown.slice(0, match.index);
+		const headings = [...preceding.matchAll(/^#{2,6}\s+(.+)$/gm)];
+		const heading = headings.length ? headings[headings.length - 1][1].trim() : "";
+		blocks.push({ lang: match[1].toLowerCase(), code: match[2], heading });
 	}
 	return blocks;
 }
@@ -545,6 +563,20 @@ function stripTsSafe(code) {
 	process.emitWarning = () => {};
 	try {
 		return moduleApi.stripTypeScriptTypes(code);
+	} finally {
+		process.emitWarning = originalEmitWarning;
+	}
+}
+
+async function loadSqliteSafe() {
+	const originalEmitWarning = process.emitWarning;
+	process.emitWarning = (warning, ...args) => {
+		const name = typeof warning === "object" && warning !== null ? warning.name : args[0];
+		if (name === "ExperimentalWarning") return;
+		return originalEmitWarning.call(process, warning, ...args);
+	};
+	try {
+		return await import("node:sqlite");
 	} finally {
 		process.emitWarning = originalEmitWarning;
 	}
@@ -1060,6 +1092,17 @@ async function driveEventContract(manifest) {
 		"Every event type in storage-adapters.md exists in UxEventType",
 	);
 
+	const sqlInMatches = [...sharedStorageMd.matchAll(/type\s+IN\s*\(([^)]+)\)/gi)].flatMap(
+		(m) => [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((t) => t[1]),
+	);
+	const undeclaredSqlTypes = sqlInMatches.filter((t) => !allowedTypes.has(t));
+	check(
+		"sql_adapter_event_types_declared",
+		sqlInMatches.length > 0 && undeclaredSqlTypes.length === 0,
+		{ referencedCount: sqlInMatches.length, undeclaredSqlTypes },
+		"Every SQL type IN (...) literal in storage-adapters.md exists in UxEventType",
+	);
+
 	const hasEventToken = (doc, eventType) => new RegExp("[\`\"]" + eventType + "[\`\"]").test(doc);
 	const missingCoreEvents = [];
 	for (const skill of TARGET_SKILLS) {
@@ -1511,6 +1554,7 @@ async function driveStorageAnalytics(manifest) {
 	const blocks = extractFencedBlocks(adaptersMd);
 	const tsBlocks = blocks.filter((b) => b.lang === "ts");
 	const jsBlocks = blocks.filter((b) => b.lang === "js");
+	const sqlBlocks = blocks.filter((b) => b.lang === "sql");
 
 	const tsErrors = [];
 	for (let i = 0; i < tsBlocks.length; i += 1) {
@@ -1527,6 +1571,28 @@ async function driveStorageAnalytics(manifest) {
 		">= 2 valid TypeScript blocks",
 	);
 	check("storage_adapters_js_pipelines_found", jsBlocks.length === 4, jsBlocks.length, 4);
+	const findSqlByHeading = (fragment) =>
+		sqlBlocks.find((b) => b.heading.includes(fragment)) || null;
+	const sqlSections = {
+		ddl: { heading: "Table & Indexes", block: findSqlByHeading("Table & Indexes") },
+		retention: { heading: "Retention Cleanup", block: findSqlByHeading("Retention Cleanup") },
+		hotspots: { heading: "Top Friction Hotspots", block: findSqlByHeading("Top Friction Hotspots") },
+		routeMetrics: { heading: "Route Traffic", block: findSqlByHeading("Route Traffic") },
+		timelines: {
+			heading: "Sample Anonymized Friction Session Timelines",
+			block: findSqlByHeading("Sample Anonymized Friction Session Timelines"),
+		},
+		loops: { heading: "Back-Navigation Loops", block: findSqlByHeading("Back-Navigation Loops") },
+	};
+	const missingSqlSections = Object.entries(sqlSections)
+		.filter(([, entry]) => !entry.block)
+		.map(([key, entry]) => `${key} (${entry.heading})`);
+	check(
+		"storage_adapters_sql_sections_found",
+		missingSqlSections.length === 0,
+		{ foundCount: Object.keys(sqlSections).length - missingSqlSections.length, missingSqlSections },
+		"All 6 named SQL sections found by heading",
+	);
 
 	const frictionSets = jsBlocks
 		.filter((b) => /type:\s*\{\s*\$in:\s*\[/.test(b.code))
@@ -1543,6 +1609,35 @@ async function driveStorageAnalytics(manifest) {
 		parityOk,
 		frictionSets,
 		"Pipelines 1 and 3 filter identical friction event sets including perf_slow",
+	);
+
+	const sqlFrictionSets = sqlBlocks.flatMap((b) =>
+		[...b.code.matchAll(/type\s+IN\s*\(([^)]+)\)/gi)].map((m) =>
+			[...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((t) => t[1]).sort(),
+		),
+	);
+	const sqlParityOk =
+		parityOk &&
+		sqlFrictionSets.length === 2 &&
+		sqlFrictionSets.every((s) => JSON.stringify(s) === JSON.stringify(frictionSets[0]));
+	check(
+		"sql_friction_types_parity",
+		sqlParityOk,
+		sqlFrictionSets,
+		"SQL Queries 1 and 3 filter identical friction event sets as MongoDB Pipeline 1",
+	);
+
+	const timelineHasFieldName = Boolean(
+		sqlSections.timelines.block &&
+			/COALESCE\s*\(\s*e\.target_track_id\s*,\s*e\.target_selector\s*,\s*e\.field_name\s*\)/i.test(
+				sqlSections.timelines.block.code,
+			),
+	);
+	check(
+		"sql_timeline_includes_field_name",
+		timelineHasFieldName,
+		timelineHasFieldName,
+		"Query 3 COALESCE includes e.target_track_id, e.target_selector, e.field_name",
 	);
 
 	const indexBlock = tsBlocks.find((b) => b.code.includes("createIndex"));
@@ -1686,6 +1781,158 @@ async function driveStorageAnalytics(manifest) {
 		"Zero mutations to collection or seed file",
 	);
 
+	// Execute extracted SQL DDL, Mode 2 read-only queries, and retention cleanup via node:sqlite.
+	const { DatabaseSync } = await loadSqliteSafe();
+	const db = new DatabaseSync(":memory:");
+	let sqlHotspots = [];
+	let sqlRouteMetrics = [];
+	let sqlLoops = [];
+	const sqlTimelines = new Map();
+	try {
+		db.exec(sqlSections.ddl.block.code);
+		const sqlIndexes = db.prepare("PRAGMA index_list('ux_events')").all().map((row) => row.name);
+		check(
+			"sql_schema_and_indexes_created",
+			sqlIndexes.includes("idx_ux_events_type_route_ts") &&
+				sqlIndexes.includes("idx_ux_events_session_ts"),
+			sqlIndexes,
+			["idx_ux_events_type_route_ts", "idx_ux_events_session_ts"],
+		);
+
+		const seedEvents = JSON.parse(seedRaw);
+		const insertStmt = db.prepare(`
+			INSERT INTO ux_events (
+				event_id, session_id, timestamp, type, route, prev_route,
+				target_track_id, target_selector, field_name, device_class, duration_ms, meta_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`);
+		for (const ev of seedEvents) {
+			insertStmt.run(
+				ev.eventId,
+				ev.sessionId,
+				ev.timestamp,
+				ev.type,
+				ev.route,
+				ev.prevRoute ?? null,
+				ev.target?.trackId ?? null,
+				ev.target?.selector ?? null,
+				ev.meta?.fieldName ?? null,
+				ev.viewport.deviceClass,
+				typeof ev.durationMs === "number" ? ev.durationMs : null,
+				JSON.stringify(ev.meta ?? null),
+			);
+		}
+
+		const sqlBeforeHash = hashValue(db.prepare("SELECT * FROM ux_events ORDER BY event_id").all());
+		const windowParams = {
+			from_ts: manifest.seedWindow.from,
+			to_ts: manifest.seedWindow.to,
+		};
+
+		sqlHotspots = db.prepare(sqlSections.hotspots.block.code).all(windowParams);
+		sqlRouteMetrics = db.prepare(sqlSections.routeMetrics.block.code).all(windowParams);
+		const sqlTimelineRows = db.prepare(sqlSections.timelines.block.code).all({
+			...windowParams,
+			target_route: "/checkout",
+		});
+		sqlLoops = db.prepare(sqlSections.loops.block.code).all(windowParams);
+
+		const sqlAfterHash = hashValue(db.prepare("SELECT * FROM ux_events ORDER BY event_id").all());
+
+		for (const row of sqlTimelineRows) {
+			if (!sqlTimelines.has(row.session_id)) sqlTimelines.set(row.session_id, []);
+			sqlTimelines.get(row.session_id).push(row);
+		}
+
+		check(
+			"sql_hotspots_parity",
+			sqlHotspots.length > 0 &&
+				sqlHotspots.length <= 25 &&
+				sqlHotspots[0].route === "/checkout" &&
+				sqlHotspots[0].type === "rage_click" &&
+				sqlHotspots[0].unique_sessions === 10 &&
+				sqlHotspots[0].unique_sessions === hotspots[0].uniqueSessions &&
+				sqlHotspots.some((h) => h.route === "/pricing" && h.event_count === 15 && h.unique_sessions === 1) &&
+				!sqlHotspots.some((h) => h.route === "/legacy"),
+			sqlHotspots.slice(0, 4),
+			"/checkout rage_click (10 unique_sessions) matches MongoDB hotspots[0], /pricing has 15 events in 1 session, no /legacy",
+		);
+
+		const sqlCheckoutRoute = sqlRouteMetrics.find((r) => r.route === "/checkout");
+		check(
+			"sql_route_metrics_parity",
+			sqlRouteMetrics.length <= 25 &&
+				sqlCheckoutRoute?.views === 10 &&
+				sqlCheckoutRoute?.unique_sessions === 10 &&
+				Number.isInteger(sqlCheckoutRoute?.avg_duration_ms) &&
+				sqlCheckoutRoute?.avg_duration_ms === checkoutRoute?.avgDurationMs &&
+				!sqlRouteMetrics.some((r) => r.route === "/legacy"),
+			sqlRouteMetrics,
+			"/checkout has 10 views, 10 unique_sessions, integer avg_duration_ms matching MongoDB, no /legacy",
+		);
+
+		const sqlLongSteps = sqlTimelines.get("sess-long") || [];
+		const sqlChronological = [...sqlTimelines.values()].every((steps) =>
+			steps.every((step, i) => i === 0 || Date.parse(step.t) >= Date.parse(steps[i - 1].t)),
+		);
+		const sqlMaxStepCount = sqlTimelines.size
+			? Math.max(...[...sqlTimelines.values()].map((s) => s.length))
+			: 0;
+		check(
+			"sql_timelines_bounded_and_chronological",
+			sqlTimelines.size === 8 &&
+				[...sqlTimelines.values()].every((steps) => steps.length <= 40) &&
+				sqlLongSteps.length === 40 &&
+				sqlChronological,
+			{
+				returnedTimelines: sqlTimelines.size,
+				longSessionStepCount: sqlLongSteps.length,
+				maxStepCount: sqlMaxStepCount,
+				chronological: sqlChronological,
+			},
+			"8 distinct session_ids, each <= 40 steps, sess-long has 40 steps, non-decreasing timestamps",
+		);
+
+		const sqlCartToCheckout = sqlLoops.find((l) => l.from_route === "/cart" && l.to_route === "/checkout");
+		const sqlCheckoutToCart = sqlLoops.find((l) => l.from_route === "/checkout" && l.to_route === "/cart");
+		check(
+			"sql_loops_parity",
+			sqlLoops.length <= 25 &&
+				sqlCartToCheckout?.unique_sessions === 10 &&
+				sqlCheckoutToCart?.unique_sessions === 4 &&
+				!sqlLoops.some((l) => l.from_route === "/legacy" || l.to_route === "/legacy"),
+			sqlLoops,
+			"/cart -> /checkout (10 sessions), /checkout -> /cart (4 sessions), no /legacy",
+		);
+
+		check(
+			"sql_mode2_read_only",
+			sqlBeforeHash === sqlAfterHash,
+			{ sqliteUnchanged: sqlBeforeHash === sqlAfterHash },
+			"Zero mutations across all 4 SQL Mode 2 queries",
+		);
+
+		const countBeforeRetention = db.prepare("SELECT COUNT(*) AS cnt FROM ux_events").get().cnt;
+		db.prepare(sqlSections.retention.block.code).run({ cutoff_ts: manifest.seedWindow.from });
+		const countAfterRetention = db.prepare("SELECT COUNT(*) AS cnt FROM ux_events").get().cnt;
+		const legacyRemaining = db
+			.prepare("SELECT COUNT(*) AS cnt FROM ux_events WHERE route = '/legacy'")
+			.get().cnt;
+		check(
+			"sql_retention_cleanup_works",
+			countBeforeRetention - countAfterRetention === 2 && legacyRemaining === 0,
+			{
+				countBeforeRetention,
+				countAfterRetention,
+				deleted: countBeforeRetention - countAfterRetention,
+				legacyRemaining,
+			},
+			"Deletes exactly 2 out-of-window /legacy rows and keeps all in-window rows",
+		);
+	} finally {
+		db.close();
+	}
+
 	const requiredReportTokens = [
 		"Evidence:",
 		"Code location:",
@@ -1708,12 +1955,15 @@ async function driveStorageAnalytics(manifest) {
 	return writeEvidence(
 		manifest,
 		"storage-analytics",
-		"shared/storage-adapters.md extracted TS indexes + JS MongoDB pipelines + all 4 SKILL.md report templates",
+		"shared/storage-adapters.md extracted TS indexes/schemas + JS MongoDB pipelines + SQL DDL/retention/queries (node:sqlite) + all 4 SKILL.md report templates",
 		checks,
 		{
 			topHotspot: hotspots[0],
+			sqlTopHotspot: sqlHotspots[0],
 			routeCount: routeMetrics.length,
+			sqlRouteCount: sqlRouteMetrics.length,
 			timelineCount: timelines.length,
+			sqlTimelineCount: sqlTimelines.size,
 		},
 	);
 }
@@ -1812,7 +2062,7 @@ switch (command) {
 		cmdLaunch(flags);
 		break;
 	case "doctor":
-		cmdDoctor(flags);
+		await cmdDoctor(flags);
 		break;
 	case "drive":
 		await cmdDrive(arg1, flags);

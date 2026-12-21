@@ -4,8 +4,9 @@ description: >-
   Verify the ux-feedback-skills repository by checking shared contract sync,
   staging all four skills into an isolated workspace, validating event and
   framework tracker contracts, probing a local /api/ux-telemetry endpoint, and
-  executing the extracted MongoDB aggregation pipelines. Use before committing
-  changes to shared/, scripts/sync-shared.mjs, skills/, or README.md.
+  executing the extracted MongoDB aggregation pipelines and SQL queries via
+  node:sqlite. Use before committing changes to shared/, scripts/sync-shared.mjs,
+  skills/, or README.md.
 metadata:
   internal: true
 ---
@@ -38,7 +39,7 @@ Run this read-only check before driving features or when anything fails unexpect
 node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-1
 ```
 
-Doctor checks nine conditions without modifying files: Node `module.stripTypeScriptTypes`, repo root match, git `HEAD` match, all four staged skills present, all four staged skills fresh against workspace, staged `shared/` fresh against workspace, `scripts/sync-shared.mjs --check` passing in the workspace, valid non-empty `seed-events.json`, and `artifactsDir` outside `stagingDir`.
+Doctor checks ten conditions without modifying files: Node `module.stripTypeScriptTypes`, `node:sqlite` (`DatabaseSync`) availability, repo root match, git `HEAD` match, all four staged skills present, all four staged skills fresh against workspace, staged `shared/` fresh against workspace, `scripts/sync-shared.mjs --check` passing in the workspace, valid non-empty `seed-events.json`, and `artifactsDir` outside `stagingDir`.
 
 ## Drive
 
@@ -54,9 +55,9 @@ node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --ru
 
 - `shared-sync` runs `scripts/sync-shared.mjs --check` and compares all eight `references/{event-schema,storage-adapters}.md` files against `shared/` in both the workspace and staging.
 - `skill-install` validates frontmatter, 24,000-byte size limits, `metadata.internal: true` on `.agents/skills/verify/SKILL.md`, every relative Markdown link across the repository, README layout tree entries on disk, and absence of `.claude` manifests across all four skills.
-- `event-contract` parses TypeScript blocks in `shared/event-schema.md` and all four staged copies, checks `UxEventType` alignment and all nine core events across every skill and tracker doc, and validates extracted sanitization caps and PII redaction rules.
+- `event-contract` parses TypeScript blocks in `shared/event-schema.md` and all four staged copies, checks `UxEventType` alignment across MongoDB `$in` and SQL `type IN (...)` filters and all nine core events across every skill and tracker doc, and validates extracted sanitization caps and PII redaction rules.
 - `tracker-integration` checks framework-specific tokens, parses every `ts` block and Vue `<script setup lang="ts">` block across all four tracker guides, executes Vuetify's extracted selector and `trackEl` fallthrough snippets in `node:vm`, validates shared identifiers, and probes a short-lived local `POST /api/ux-telemetry` fixture on `127.0.0.1:0` inside the same command.
-- `storage-analytics` validates TypeScript blocks in `shared/storage-adapters.md`, checks Pipeline 1 and Pipeline 3 friction type parity, executes the extracted `createIndex` block and all four extracted MongoDB aggregation pipelines in `node:vm`, checks `uniqueSessions` ranking, back-navigation loops, and `8`-session / `40`-step caps, confirms zero mutations, and validates Mode 2 report templates in all four `SKILL.md` files.
+- `storage-analytics` validates TypeScript blocks in `shared/storage-adapters.md` (including Drizzle `pgTable`), checks friction type parity across MongoDB Pipelines 1 and 3 and SQL Queries 1 and 3, executes the extracted `createIndex` block and all four MongoDB pipelines in `node:vm`, executes the extracted SQL DDL, four Mode 2 read-only SQL queries, and retention `DELETE` query via `node:sqlite` (`DatabaseSync`), checks `uniqueSessions` ranking, back-navigation loops, and `8`-session / `40`-step caps, confirms zero Mode 2 mutations, and validates Mode 2 report templates in all four `SKILL.md` files.
 
 See [features/README.md](./features/README.md) for preconditions, commands, expected results, and traps.
 
@@ -67,10 +68,10 @@ Each `drive <feature>` writes `<artifactsDir>/<feature>.json` and `<artifactsDir
 Proof standards:
 
 - Drive the staged copies installed by `launch`, not ad-hoc copies.
-- The local `POST /api/ux-telemetry` server probe validates the documented ingest contract fixture (not runtime application code shipped in this repo). TypeScript blocks, Vue `<script setup lang="ts">` blocks, Vuetify selector snippets, and MongoDB pipelines are extracted and parsed or executed directly from the repo docs.
+- The local `POST /api/ux-telemetry` server probe validates the documented ingest contract fixture (not runtime application code shipped in this repo). TypeScript blocks, Vue `<script setup lang="ts">` blocks, Vuetify selector snippets, MongoDB pipelines, and SQL DDL, retention, and Mode 2 queries are extracted and parsed or executed directly from the repo docs.
 - Verify persisted HTTP ingest records by reading `<staging>/ingested-events.json` after the probe response.
-- Verify read-only Mode 2 queries by comparing dataset hashes before and after executing the extracted pipelines.
-- Offline checks prove manual `.agents/skills/` installation and documented contracts. Networked `npx skills add`, live browser DOM telemetry (including Vuetify teleported overlays and `:rules` forms), and real MongoDB or SQL execution stay unverified until run against a live target stack.
+- Verify read-only Mode 2 queries by comparing dataset hashes before and after executing the extracted MongoDB pipelines and SQL queries.
+- Offline checks prove manual `.agents/skills/` installation, documented contracts, and ANSI SQL execution in `node:sqlite`. Networked `npx skills add`, live browser DOM telemetry (including Vuetify teleported overlays and `:rules` forms), live MongoDB execution, and PostgreSQL-specific dialect details (`TIMESTAMPTZ`, interval retention syntax, Prisma migrations, and Drizzle runtime queries) stay unverified until run against a live target stack.
 
 ## Cleanup
 

@@ -155,7 +155,7 @@ All four skills share the same event contract defined in [shared/event-schema.md
 Each skill wires telemetry into the database your project already runs and never adds a second database.
 
 - **MongoDB (first-class reference).** Works with `mongodb` and `mongoose`. Uses a dedicated `ux_events` collection with a 60-day TTL index on `timestamp`, compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`, and four read-only aggregation pipelines for hotspots, route metrics, friction session timelines, and back-navigation loops.
-- **SQL, ORM, and custom stores.** Mirrors the same adapter interface and indexed `ux_events` table layout for Postgres, Prisma, Drizzle, SQLite, or custom backends, with periodic retention cleanup.
+- **SQL & ORM adapters (PostgreSQL, Prisma, Drizzle, SQLite).** Provides parity with MongoDB: `ux_events` DDL and indexes, Prisma and Drizzle (`pgTable`) schema snippets, a parameterized 60-day retention `DELETE` query, and four ANSI SQL read-only Mode 2 queries verified in CI against `node:sqlite`. Postgres-specific dialect details (`TIMESTAMPTZ` and interval syntax) are documented alongside the portable queries.
 
 See [shared/storage-adapters.md](shared/storage-adapters.md) for the full adapter interface, index definitions, and aggregation pipelines.
 
