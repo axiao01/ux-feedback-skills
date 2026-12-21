@@ -1981,10 +1981,24 @@ async function driveStorageAnalytics(manifest) {
 		} finally {
 			if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
 		}
-		for (const token of ["--days", "--compare-prev", "--format", spec.envVar]) {
+		for (const token of [
+			"--days",
+			"--compare-prev",
+			"--format",
+			"COMPARE_HOTSPOT_LIMIT",
+			"possibly_resolved",
+			"possibly_new",
+			spec.envVar,
+		]) {
 			if (!block.code.includes(token)) {
 				mjsIssues.push(`${spec.name}: missing ${token}`);
 			}
+		}
+		if (!/computeHotspotDeltas\s*\([^)]*hotspotLimit/s.test(block.code)) {
+			mjsIssues.push(`${spec.name}: computeHotspotDeltas call does not pass hotspotLimit`);
+		}
+		if (spec.name === "sql" && !block.code.includes("REPEATABLE READ READ ONLY")) {
+			mjsIssues.push("sql: missing REPEATABLE READ READ ONLY snapshot transaction");
 		}
 		const writeMatch = block.code.match(writePattern);
 		if (writeMatch) {
@@ -2057,12 +2071,14 @@ async function driveStorageAnalytics(manifest) {
 			{ route: "/cart", type: "dead_click", target: "cart.promo", deviceClass: "desktop", eventCount: 12, uniqueSessions: 10 },
 			{ route: "/home", type: "perf_slow", target: "home.hero", deviceClass: "mobile", eventCount: 5, uniqueSessions: 5 },
 			{ route: "/settings", type: "js_error", target: null, deviceClass: "desktop", eventCount: 3, uniqueSessions: 3 },
+			{ route: "/tiny", type: "dead_click", target: "tiny.btn", deviceClass: "mobile", eventCount: 3, uniqueSessions: 3 },
 		];
 		const prevRows = [
 			{ route: "/checkout", type: "rage_click", target: "checkout.submit", deviceClass: "mobile", eventCount: 40, uniqueSessions: 33 },
 			{ route: "/cart", type: "dead_click", target: "cart.promo", deviceClass: "desktop", eventCount: 2, uniqueSessions: 2 },
 			{ route: "/home", type: "perf_slow", target: "home.hero", deviceClass: "mobile", eventCount: 5, uniqueSessions: 5 },
 			{ route: "/legacy", type: "api_error", target: "legacy.fetch", deviceClass: "mobile", eventCount: 8, uniqueSessions: 4 },
+			{ route: "/tiny", type: "dead_click", target: "tiny.btn", deviceClass: "mobile", eventCount: 1, uniqueSessions: 1 },
 		];
 		const summary = deltaHelpers.computeHotspotDeltas(curRows, prevRows, 190, 184);
 		const byRoute = Object.fromEntries(summary.deltas.map((d) => [d.route, d]));
@@ -2094,12 +2110,16 @@ async function driveStorageAnalytics(manifest) {
 
 		deltaCheckOk =
 			byRoute["/checkout"]?.status === "improved" &&
+			byRoute["/checkout"]?.lowSample === false &&
 			byRoute["/checkout"]?.prevRatePct === 17.9 &&
 			byRoute["/checkout"]?.currentRatePct === 2.1 &&
 			byRoute["/checkout"]?.deltaPctPoints === -15.8 &&
 			byRoute["/cart"]?.status === "regressed" &&
 			byRoute["/home"]?.status === "unchanged" &&
+			byRoute["/tiny"]?.status === "unchanged" &&
+			byRoute["/tiny"]?.lowSample === true &&
 			byRoute["/settings"]?.status === "new" &&
+			byRoute["/settings"]?.lowSample === true &&
 			byRoute["/legacy"]?.status === "resolved" &&
 			sortedOk &&
 			allFinite &&
@@ -2115,10 +2135,13 @@ async function driveStorageAnalytics(manifest) {
 			improvedLine.includes("17.9% -> 2.1%") &&
 			improvedLine.includes("-15.8pp") &&
 			improvedLine.includes("improved") &&
-			nullTargetLine.includes("(none)");
+			!improvedLine.includes("low sample") &&
+			nullTargetLine.includes("(none)") &&
+			nullTargetLine.includes("low sample");
 
 		deltaObserved = {
 			statuses: Object.fromEntries(summary.deltas.map((d) => [d.route, d.status])),
+			lowSampleFlags: Object.fromEntries(summary.deltas.map((d) => [d.route, d.lowSample])),
 			checkout: byRoute["/checkout"],
 			improvedLine,
 			nullTargetLine,
@@ -2136,7 +2159,61 @@ async function driveStorageAnalytics(manifest) {
 		"hotspot_deltas_computed_accurately",
 		deltaCheckOk,
 		deltaObserved,
-		"All 5 statuses, sorting, 0-session safety, lowConfidence boundary, and formatDeltaLine match contract",
+		"All 5 statuses, per-row lowSample guard, sorting, 0-session safety, lowConfidence boundary, and formatDeltaLine match contract",
+	);
+
+	// Guard against false "resolved" / "new" when either window hits the hotspot query limit.
+	let truncationOk = false;
+	let truncationObserved = { error: "delta helper block not found" };
+	if (deltaHelpers) {
+		const shared = Array.from({ length: 24 }, (_, idx) => ({
+			route: `/r${idx}`,
+			type: "rage_click",
+			target: `btn.${idx}`,
+			deviceClass: "desktop",
+			eventCount: 10,
+			uniqueSessions: 10,
+		}));
+		const prevCap = [
+			...shared,
+			{ route: "/dropped", type: "dead_click", target: "drop.cta", deviceClass: "mobile", eventCount: 6, uniqueSessions: 6 },
+		];
+		const curCap = [
+			...shared,
+			{ route: "/entered", type: "dead_click", target: "enter.cta", deviceClass: "mobile", eventCount: 6, uniqueSessions: 6 },
+		];
+		const capped = deltaHelpers.computeHotspotDeltas(curCap, prevCap, 100, 100, { hotspotLimit: 25 });
+		const cappedByRoute = Object.fromEntries(capped.deltas.map((d) => [d.route, d]));
+		const uncapped = deltaHelpers.computeHotspotDeltas(curCap, prevCap, 100, 100, { hotspotLimit: 200 });
+		const uncappedByRoute = Object.fromEntries(uncapped.deltas.map((d) => [d.route, d]));
+
+		truncationOk =
+			capped.possiblyTruncated === true &&
+			capped.hotspotLimit === 25 &&
+			cappedByRoute["/dropped"]?.status === "possibly_resolved" &&
+			cappedByRoute["/entered"]?.status === "possibly_new" &&
+			uncapped.possiblyTruncated === false &&
+			uncapped.hotspotLimit === 200 &&
+			uncappedByRoute["/dropped"]?.status === "resolved" &&
+			uncappedByRoute["/entered"]?.status === "new";
+		truncationObserved = {
+			capped: {
+				possiblyTruncated: capped.possiblyTruncated,
+				dropped: cappedByRoute["/dropped"]?.status,
+				entered: cappedByRoute["/entered"]?.status,
+			},
+			uncapped: {
+				possiblyTruncated: uncapped.possiblyTruncated,
+				dropped: uncappedByRoute["/dropped"]?.status,
+				entered: uncappedByRoute["/entered"]?.status,
+			},
+		};
+	}
+	check(
+		"hotspot_deltas_truncation_safe",
+		truncationOk,
+		truncationObserved,
+		"At cap=25 missing rows report possibly_resolved/possibly_new; below cap=200 they report resolved/new",
 	);
 
 	return writeEvidence(

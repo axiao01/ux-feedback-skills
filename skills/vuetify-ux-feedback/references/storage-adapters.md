@@ -409,7 +409,7 @@ When instrumenting a project in Mode 1, consider adding a self-contained read-on
 | `--days <n>` | `14` | Integer from `1` to `90`. Defines the current window `[now - days, now]`. |
 | `--compare-prev` | `false` | Queries the immediately preceding disjoint window of equal length and prints hotspot deltas. |
 | `--format <markdown\|json>` | `markdown` | Selects human-readable Markdown or machine-readable JSON on stdout. |
-| `--route <path>` | (none) | Optional exact route filter applied to hotspot, route, loop, and session count queries. |
+| `--route <path>` | (none) | Optional exact route filter applied to hotspot, route, loop, and `totalSessions` queries. Scoping `totalSessions` intentionally triggers the `<20 sessions` low-confidence warning when that route has small traffic. |
 
 Exit non-zero (with a concise error on stderr) if the required DB URI env var is unset or any CLI flag is invalid. When either the current or comparison window contains fewer than 20 unique sessions, emit a low-confidence warning banner in Markdown and `"lowConfidence": true` in JSON.
 
@@ -435,7 +435,14 @@ export interface UxHotspotRow {
   uniqueSessions: number;
 }
 
-export type UxDeltaStatus = "new" | "resolved" | "improved" | "regressed" | "unchanged";
+export type UxDeltaStatus =
+  | "new"
+  | "resolved"
+  | "possibly_new"
+  | "possibly_resolved"
+  | "improved"
+  | "regressed"
+  | "unchanged";
 
 export interface UxHotspotDelta {
   route: string;
@@ -449,13 +456,23 @@ export interface UxHotspotDelta {
   currentRatePct: number;
   prevRatePct: number;
   deltaPctPoints: number;
+  lowSample: boolean;
   status: UxDeltaStatus;
+}
+
+export interface UxDeltaOptions {
+  /** Query limit used for current and previous hotspot lists. Marks missing rows as possibly_new/possibly_resolved when a list hits this cap. */
+  hotspotLimit?: number;
+  /** Minimum max(currentSessions, prevSessions) required before classifying improved/regressed (default 5). */
+  minRowSessions?: number;
 }
 
 export interface UxComparisonSummary {
   currentTotalSessions: number;
   prevTotalSessions: number;
   lowConfidence: boolean;
+  possiblyTruncated: boolean;
+  hotspotLimit: number | null;
   deltas: UxHotspotDelta[];
 }
 
@@ -476,7 +493,12 @@ export function computeHotspotDeltas(
   previous: UxHotspotRow[],
   currentTotalSessions: number,
   prevTotalSessions: number,
+  options: UxDeltaOptions = {},
 ): UxComparisonSummary {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
   const round1 = (n: number): number => Math.round(n * 10) / 10;
   const ratePct = (sessions: number, total: number): number =>
     total <= 0 ? 0 : round1((sessions / total) * 100);
@@ -503,12 +525,15 @@ export function computeHotspotDeltas(
     const currentRatePct = ratePct(currentSessions, currentTotalSessions);
     const prevRatePct = ratePct(prevSessions, prevTotalSessions);
     const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
 
     let status: UxDeltaStatus;
     if (prevSessions === 0 && currentSessions > 0) {
-      status = "new";
+      status = prevTruncated ? "possibly_new" : "new";
     } else if (currentSessions === 0 && prevSessions > 0) {
-      status = "resolved";
+      status = currentTruncated ? "possibly_resolved" : "resolved";
+    } else if (lowSample) {
+      status = "unchanged";
     } else if (deltaPctPoints < -0.5) {
       status = "improved";
     } else if (deltaPctPoints > 0.5) {
@@ -529,6 +554,7 @@ export function computeHotspotDeltas(
       currentRatePct,
       prevRatePct,
       deltaPctPoints,
+      lowSample,
       status,
     });
   }
@@ -545,6 +571,8 @@ export function computeHotspotDeltas(
     currentTotalSessions,
     prevTotalSessions,
     lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
     deltas,
   };
 }
@@ -552,7 +580,8 @@ export function computeHotspotDeltas(
 export function formatDeltaLine(d: UxHotspotDelta): string {
   const target = d.target ?? "(none)";
   const sign = d.deltaPctPoints > 0 ? "+" : "";
-  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status})`;
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
 }
 ```
 
@@ -563,6 +592,9 @@ Copy this self-contained ES module into `scripts/ux-report.mjs` for projects usi
 ```mjs
 #!/usr/bin/env node
 import { MongoClient } from "mongodb";
+
+const DISPLAY_HOTSPOT_LIMIT = 25;
+const COMPARE_HOTSPOT_LIMIT = 200;
 
 const FRICTION_TYPES = [
   "rage_click",
@@ -617,7 +649,11 @@ function buildComparisonWindows(days, now = new Date()) {
   return { days, from, to, prevFrom, prevTo };
 }
 
-function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions) {
+function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions, options = {}) {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
   const round1 = (n) => Math.round(n * 10) / 10;
   const ratePct = (sessions, total) => (total <= 0 ? 0 : round1((sessions / total) * 100));
   const keyOf = (row) => `${row.route}|${row.type}|${row.target ?? "(none)"}|${row.deviceClass}`;
@@ -638,10 +674,12 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
     const currentRatePct = ratePct(currentSessions, currentTotalSessions);
     const prevRatePct = ratePct(prevSessions, prevTotalSessions);
     const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
 
     let status;
-    if (prevSessions === 0 && currentSessions > 0) status = "new";
-    else if (currentSessions === 0 && prevSessions > 0) status = "resolved";
+    if (prevSessions === 0 && currentSessions > 0) status = prevTruncated ? "possibly_new" : "new";
+    else if (currentSessions === 0 && prevSessions > 0) status = currentTruncated ? "possibly_resolved" : "resolved";
+    else if (lowSample) status = "unchanged";
     else if (deltaPctPoints < -0.5) status = "improved";
     else if (deltaPctPoints > 0.5) status = "regressed";
     else status = "unchanged";
@@ -658,6 +696,7 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
       currentRatePct,
       prevRatePct,
       deltaPctPoints,
+      lowSample,
       status,
     });
   }
@@ -674,6 +713,8 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
     currentTotalSessions,
     prevTotalSessions,
     lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
     deltas,
   };
 }
@@ -681,10 +722,11 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
 function formatDeltaLine(d) {
   const target = d.target ?? "(none)";
   const sign = d.deltaPctPoints > 0 ? "+" : "";
-  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status})`;
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
 }
 
-async function queryWindow(col, from, to, route) {
+async function queryWindow(col, from, to, route, hotspotLimit) {
   const baseMatch = { timestamp: { $gte: from, $lte: to } };
   if (route) baseMatch.route = route;
 
@@ -723,7 +765,7 @@ async function queryWindow(col, from, to, route) {
           },
         },
         { $sort: { uniqueSessions: -1, eventCount: -1 } },
-        { $limit: 25 },
+        { $limit: hotspotLimit },
       ])
       .toArray(),
     col
@@ -800,7 +842,7 @@ function renderMarkdown(report) {
   if (report.current.hotspots.length === 0) {
     lines.push("- None in this window.");
   } else {
-    for (const h of report.current.hotspots) {
+    for (const h of report.current.hotspots.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
       const target = h.target ?? "(none)";
       const rate = report.current.totalSessions > 0
         ? ((h.uniqueSessions / report.current.totalSessions) * 100).toFixed(1)
@@ -814,10 +856,15 @@ function renderMarkdown(report) {
   if (report.comparison) {
     lines.push("");
     lines.push("### Delta vs. Prior Window");
+    if (report.comparison.possiblyTruncated) {
+      lines.push(
+        `> Note: one or both windows hit the ${report.comparison.hotspotLimit}-hotspot query cap. Items marked possibly_new or possibly_resolved may have crossed the rank cutoff.`,
+      );
+    }
     if (report.comparison.deltas.length === 0) {
       lines.push("- No hotspots in either window.");
     } else {
-      for (const d of report.comparison.deltas.slice(0, 25)) {
+      for (const d of report.comparison.deltas.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
         lines.push(`- ${formatDeltaLine(d)}`);
       }
     }
@@ -845,13 +892,14 @@ async function main() {
     throw new Error("Missing MONGODB_READONLY_URI (or MONGODB_URI).");
   }
 
+  const hotspotLimit = opts.comparePrev ? COMPARE_HOTSPOT_LIMIT : DISPLAY_HOTSPOT_LIMIT;
   const client = new MongoClient(uri, { readPreference: "secondaryPreferred" });
   try {
     await client.connect();
     const col = client.db().collection("ux_events");
-    const current = await queryWindow(col, windows.from, windows.to, opts.route);
+    const current = await queryWindow(col, windows.from, windows.to, opts.route, hotspotLimit);
     const previous = opts.comparePrev
-      ? await queryWindow(col, windows.prevFrom, windows.prevTo, opts.route)
+      ? await queryWindow(col, windows.prevFrom, windows.prevTo, opts.route, hotspotLimit)
       : null;
     const comparison = previous
       ? computeHotspotDeltas(
@@ -859,6 +907,7 @@ async function main() {
           previous.hotspots,
           current.totalSessions,
           previous.totalSessions,
+          { hotspotLimit },
         )
       : null;
     const lowConfidence = comparison
@@ -899,13 +948,15 @@ main().catch((err) => {
 
 ### SQL Read-Only Report Script (`scripts/ux-report.mjs`)
 
-Copy this self-contained ES module into `scripts/ux-report.mjs` for PostgreSQL projects using `pg`. Every query runs inside a `BEGIN READ ONLY` transaction that rolls back on exit so the database enforces read-only execution. Prefer a read-only role in `DATABASE_READONLY_URL`.
+Copy this self-contained ES module into `scripts/ux-report.mjs` for PostgreSQL projects using `pg`. Every query runs inside a `BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` transaction that rolls back on exit so all queries read one frozen MVCC snapshot and PostgreSQL enforces read-only execution. Prefer a read-only role in `DATABASE_READONLY_URL`.
 
 ```mjs
 #!/usr/bin/env node
 import pg from "pg";
 
 const { Pool } = pg;
+const DISPLAY_HOTSPOT_LIMIT = 25;
+const COMPARE_HOTSPOT_LIMIT = 200;
 
 function parseArgs(argv) {
   const opts = { days: 14, comparePrev: false, format: "markdown", route: null };
@@ -950,7 +1001,11 @@ function buildComparisonWindows(days, now = new Date()) {
   return { days, from, to, prevFrom, prevTo };
 }
 
-function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions) {
+function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotalSessions, options = {}) {
+  const hotspotLimit = options.hotspotLimit ?? null;
+  const minRowSessions = options.minRowSessions ?? 5;
+  const currentTruncated = hotspotLimit !== null && current.length >= hotspotLimit;
+  const prevTruncated = hotspotLimit !== null && previous.length >= hotspotLimit;
   const round1 = (n) => Math.round(n * 10) / 10;
   const ratePct = (sessions, total) => (total <= 0 ? 0 : round1((sessions / total) * 100));
   const keyOf = (row) => `${row.route}|${row.type}|${row.target ?? "(none)"}|${row.deviceClass}`;
@@ -971,10 +1026,12 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
     const currentRatePct = ratePct(currentSessions, currentTotalSessions);
     const prevRatePct = ratePct(prevSessions, prevTotalSessions);
     const deltaPctPoints = round1(currentRatePct - prevRatePct);
+    const lowSample = Math.max(currentSessions, prevSessions) < minRowSessions;
 
     let status;
-    if (prevSessions === 0 && currentSessions > 0) status = "new";
-    else if (currentSessions === 0 && prevSessions > 0) status = "resolved";
+    if (prevSessions === 0 && currentSessions > 0) status = prevTruncated ? "possibly_new" : "new";
+    else if (currentSessions === 0 && prevSessions > 0) status = currentTruncated ? "possibly_resolved" : "resolved";
+    else if (lowSample) status = "unchanged";
     else if (deltaPctPoints < -0.5) status = "improved";
     else if (deltaPctPoints > 0.5) status = "regressed";
     else status = "unchanged";
@@ -991,6 +1048,7 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
       currentRatePct,
       prevRatePct,
       deltaPctPoints,
+      lowSample,
       status,
     });
   }
@@ -1007,6 +1065,8 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
     currentTotalSessions,
     prevTotalSessions,
     lowConfidence: currentTotalSessions < 20 || prevTotalSessions < 20,
+    possiblyTruncated: currentTruncated || prevTruncated,
+    hotspotLimit,
     deltas,
   };
 }
@@ -1014,12 +1074,15 @@ function computeHotspotDeltas(current, previous, currentTotalSessions, prevTotal
 function formatDeltaLine(d) {
   const target = d.target ?? "(none)";
   const sign = d.deltaPctPoints > 0 ? "+" : "";
-  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status})`;
+  const sampleNote = d.lowSample ? ", low sample" : "";
+  return `\`${d.type}\` on \`${target}\` (\`${d.route}\`, \`${d.deviceClass}\`): ${d.prevRatePct.toFixed(1)}% -> ${d.currentRatePct.toFixed(1)}% (${sign}${d.deltaPctPoints.toFixed(1)}pp, ${d.status}${sampleNote})`;
 }
 
-async function queryWindow(client, from, to, route) {
+async function queryWindow(client, from, to, route, hotspotLimit) {
   const params = route ? [from.toISOString(), to.toISOString(), route] : [from.toISOString(), to.toISOString()];
   const routeClause = route ? "AND route = $3" : "";
+  const hotspotParams = [...params, hotspotLimit];
+  const limitPlaceholder = `$${hotspotParams.length}`;
 
   const totalRes = await client.query(
     `SELECT COUNT(DISTINCT session_id) AS total_sessions
@@ -1042,8 +1105,8 @@ async function queryWindow(client, from, to, route) {
        AND type IN ('rage_click', 'dead_click', 'form_error', 'form_abandon', 'js_error', 'api_error', 'perf_slow')
      GROUP BY route, type, COALESCE(target_track_id, target_selector, field_name), device_class
      ORDER BY unique_sessions DESC, event_count DESC
-     LIMIT 25;`,
-    params,
+     LIMIT ${limitPlaceholder};`,
+    hotspotParams,
   );
   const routeRes = await client.query(
     `SELECT
@@ -1121,7 +1184,7 @@ function renderMarkdown(report) {
   if (report.current.hotspots.length === 0) {
     lines.push("- None in this window.");
   } else {
-    for (const h of report.current.hotspots) {
+    for (const h of report.current.hotspots.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
       const target = h.target ?? "(none)";
       const rate = report.current.totalSessions > 0
         ? ((h.uniqueSessions / report.current.totalSessions) * 100).toFixed(1)
@@ -1135,10 +1198,15 @@ function renderMarkdown(report) {
   if (report.comparison) {
     lines.push("");
     lines.push("### Delta vs. Prior Window");
+    if (report.comparison.possiblyTruncated) {
+      lines.push(
+        `> Note: one or both windows hit the ${report.comparison.hotspotLimit}-hotspot query cap. Items marked possibly_new or possibly_resolved may have crossed the rank cutoff.`,
+      );
+    }
     if (report.comparison.deltas.length === 0) {
       lines.push("- No hotspots in either window.");
     } else {
-      for (const d of report.comparison.deltas.slice(0, 25)) {
+      for (const d of report.comparison.deltas.slice(0, DISPLAY_HOTSPOT_LIMIT)) {
         lines.push(`- ${formatDeltaLine(d)}`);
       }
     }
@@ -1166,13 +1234,14 @@ async function main() {
     throw new Error("Missing DATABASE_READONLY_URL (or DATABASE_URL).");
   }
 
+  const hotspotLimit = opts.comparePrev ? COMPARE_HOTSPOT_LIMIT : DISPLAY_HOTSPOT_LIMIT;
   const pool = new Pool({ connectionString });
   const client = await pool.connect();
   try {
-    await client.query("BEGIN READ ONLY");
-    const current = await queryWindow(client, windows.from, windows.to, opts.route);
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const current = await queryWindow(client, windows.from, windows.to, opts.route, hotspotLimit);
     const previous = opts.comparePrev
-      ? await queryWindow(client, windows.prevFrom, windows.prevTo, opts.route)
+      ? await queryWindow(client, windows.prevFrom, windows.prevTo, opts.route, hotspotLimit)
       : null;
     await client.query("ROLLBACK");
 
@@ -1182,6 +1251,7 @@ async function main() {
           previous.hotspots,
           current.totalSessions,
           previous.totalSessions,
+          { hotspotLimit },
         )
       : null;
     const lowConfidence = comparison
