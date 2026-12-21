@@ -7,9 +7,9 @@ description: >-
   live usage data and recommend code-backed UI/UX improvements. Use when setting
   up telemetry in a Vue 3 or Nuxt 3 app or analyzing recorded telemetry.
 compatibility: >-
-  Targeted at Devin, Codex, Antigravity, and Factory Droid for Vue 3 (Vite +
-  Vue Router) and Nuxt 3 projects. Database-agnostic (MongoDB, Postgres, Prisma,
-  Drizzle, or custom stores).
+  Targeted at Claude Code, Devin, Codex, Antigravity, and Factory Droid for
+  Vue 3 (Vite + Vue Router) and Nuxt 3 projects. Database-agnostic (MongoDB,
+  Postgres, Prisma, Drizzle, or custom stores).
 ---
 
 # Vue 3 UX feedback loop

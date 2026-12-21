@@ -400,7 +400,7 @@ LIMIT 25;
 
 ## Local Read-Only Analysis Script (Recommended)
 
-When instrumenting a project in Mode 1, consider adding a self-contained read-only script at `scripts/ux-report.mjs` (wired to `"ux:report": "node scripts/ux-report.mjs"` in `package.json`). It connects using a read-only DB URI, enforces bounded date windows and row limits, and prints compact Markdown or JSON to stdout. That makes Mode 2 analysis and post-fix before-vs-after verification fast, repeatable, and safe across Devin, Codex, Antigravity, and Factory Droid.
+When instrumenting a project in Mode 1, consider adding a self-contained read-only script at `scripts/ux-report.mjs` (wired to `"ux:report": "node scripts/ux-report.mjs"` in `package.json`). It connects using a read-only DB URI, enforces bounded date windows and row limits, and prints compact Markdown or JSON to stdout. That makes Mode 2 analysis and post-fix before-vs-after verification fast, repeatable, and safe across Claude Code, Devin, Codex, Antigravity, and Factory Droid.
 
 ### CLI Flags & Output Contract
 
