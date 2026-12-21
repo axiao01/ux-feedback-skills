@@ -6,7 +6,7 @@ import moduleApi from "node:module";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1030,6 +1030,44 @@ async function driveSkillInstall(manifest) {
 		readmeTreePaths.length > 0 && missingTreePaths.length === 0,
 		{ checkedCount: readmeTreePaths.length, missingTreePaths },
 		"Every path in README.md Repository layout tree exists on disk",
+	);
+
+	const logoPath = path.join(REPO_ROOT, "assets", "logo.png");
+	const logoExists = fs.existsSync(logoPath);
+	const logoBytes = logoExists ? fs.statSync(logoPath).size : null;
+	check(
+		"logo_png_optimized",
+		logoExists && logoBytes <= 51200,
+		{ exists: logoExists, bytes: logoBytes },
+		"assets/logo.png exists and is <= 51200 bytes",
+	);
+
+	const demoPath = path.join(REPO_ROOT, "examples", "checkout-friction-demo", "run-demo.mjs");
+	const demoExpectedLine = "17.9% -> 2.1% (-15.8pp, improved)";
+	let demoObserved = { exists: fs.existsSync(demoPath), status: null, stderr: "", hasExpectedDelta: false };
+	if (demoObserved.exists) {
+		const res = spawnSync(process.execPath, [demoPath], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const stderr = res.stderr || "";
+		const stdout = res.stdout || "";
+		demoObserved = {
+			exists: true,
+			status: res.status,
+			stderr,
+			hasExpectedDelta: stdout.includes(demoExpectedLine),
+		};
+	}
+	check(
+		"demo_script_runs_cleanly",
+		demoObserved.exists &&
+			demoObserved.status === 0 &&
+			demoObserved.stderr === "" &&
+			demoObserved.hasExpectedDelta,
+		demoObserved,
+		`Exit 0, empty stderr, and stdout includes "${demoExpectedLine}"`,
 	);
 
 	return writeEvidence(
