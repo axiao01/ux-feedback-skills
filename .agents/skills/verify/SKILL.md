@@ -1,0 +1,85 @@
+---
+name: verify
+description: >-
+  Verify the ux-feedback-skills repository by checking shared contract sync,
+  staging all four skills into an isolated workspace, validating event and
+  framework tracker contracts, probing a local /api/ux-telemetry endpoint, and
+  executing the extracted MongoDB aggregation pipelines. Use before committing
+  changes to shared/, scripts/sync-shared.mjs, skills/, or README.md.
+---
+
+# Verify ux-feedback-skills
+
+This repository ships four self-contained Agent Skills (`nextjs-ux-feedback`, `react-ux-feedback`, `vue-ux-feedback`, and `vuetify-ux-feedback`) plus canonical contracts in `shared/` and a sync checker at `scripts/sync-shared.mjs`. There is no local app server or `package.json`. Verification runs with Node.js 22 or newer through `.agents/skills/verify/scripts/verify-skill.mjs`.
+
+Each run copies `shared/` and all four skills into a disposable staging directory in `os.tmpdir()`, validates those staged copies, writes proof files to a separate directory, and removes only the staging directory during cleanup. Two runs can execute side by side with distinct `--run-id` values.
+
+Read [the verification feature map](./features/README.md) before driving features.
+
+## Launch
+
+Run from the repository root with a unique `--run-id`. Pass `--artifacts <dir>` to pick the evidence directory, or omit it to default to `<tmpdir>/ux-feedback-skills-evidence-<run-id>`.
+
+```bash
+node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-1
+```
+
+Launch copies `shared/` and all four skills under `skills/` into `<tmpdir>/ux-feedback-skills-verify-<run-id>`, writes deterministic `seed-events.json`, and writes `run.json` with git `HEAD`, SHA-256 fingerprints, staging paths, and `artifactsDir`. Ready means exit code `0` with `"ok": true` and `"status": "ready"`.
+
+Run [Cleanup](#cleanup) after every run, including failed runs.
+
+## Doctor
+
+Run this read-only check before driving features or when anything fails unexpectedly:
+
+```bash
+node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-1
+```
+
+Doctor checks nine conditions without modifying files: Node `module.stripTypeScriptTypes`, repo root match, git `HEAD` match, all four staged skills present, all four staged skills fresh against workspace, staged `shared/` fresh against workspace, `scripts/sync-shared.mjs --check` passing in the workspace, valid non-empty `seed-events.json`, and `artifactsDir` outside `stagingDir`.
+
+## Drive
+
+Drive one feature at a time or run `all`:
+
+```bash
+node .agents/skills/verify/scripts/verify-skill.mjs drive shared-sync --run-id verify-1
+node .agents/skills/verify/scripts/verify-skill.mjs drive skill-install --run-id verify-1
+node .agents/skills/verify/scripts/verify-skill.mjs drive event-contract --run-id verify-1
+node .agents/skills/verify/scripts/verify-skill.mjs drive tracker-integration --run-id verify-1
+node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --run-id verify-1
+```
+
+- `shared-sync` runs `scripts/sync-shared.mjs --check` and compares all eight `references/{event-schema,storage-adapters}.md` files against `shared/` in both the workspace and staging.
+- `skill-install` validates frontmatter, 24,000-byte size limits, relative links, README layout coverage, and absence of `.claude` manifests across all four staged skills.
+- `event-contract` parses TypeScript blocks in `shared/event-schema.md` and all four staged copies, checks `UxEventType` alignment and all nine core events across every skill and tracker doc, and validates extracted sanitization caps and PII redaction rules.
+- `tracker-integration` checks framework-specific tokens and code snippets across all four tracker guides, validates shared identifiers, and probes a short-lived local `POST /api/ux-telemetry` server on `127.0.0.1:0` inside the same command.
+- `storage-analytics` validates TypeScript blocks in `shared/storage-adapters.md`, executes the extracted `createIndex` block and all three extracted MongoDB aggregation pipelines in `node:vm`, checks `uniqueSessions` ranking and `8`-session / `40`-step caps, confirms zero mutations, and validates Mode 2 report templates in all four `SKILL.md` files.
+
+See [features/README.md](./features/README.md) for preconditions, commands, expected results, and traps.
+
+## Evidence
+
+Each `drive <feature>` writes `<artifactsDir>/<feature>.json` and `<artifactsDir>/<feature>.log` recording `featureId`, `runId`, `repoHead`, `entryPoint`, `timestamp`, `status`, and per-check observed and expected values.
+
+Proof standards:
+
+- Drive the staged copies installed by `launch`, not ad-hoc copies.
+- Verify persisted HTTP ingest records by reading `<staging>/ingested-events.json` after the probe response.
+- Verify read-only Mode 2 queries by comparing dataset hashes before and after executing the extracted pipelines.
+- Offline checks prove manual `.agents/skills/` installation and documented contracts. Networked `npx skills add`, live browser DOM telemetry (including Vuetify teleported overlays and `:rules` forms), and real MongoDB or SQL execution stay unverified until run against a live target stack.
+
+## Cleanup
+
+```bash
+node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-1
+```
+
+Cleanup deletes only `<tmpdir>/ux-feedback-skills-verify-<run-id>`, refuses paths outside `os.tmpdir()`, never kills processes by name, and preserves `artifactsDir`. Output confirms `"stagingRemoved": true` and lists surviving proof files.
+
+## Helpers
+
+| Script | Purpose | Invocation |
+| --- | --- | --- |
+| [verify-skill.mjs](./scripts/verify-skill.mjs) | Launches isolated staging for all four skills, runs doctor checks, drives mapped features, writes evidence, and cleans up staging. | `node .agents/skills/verify/scripts/verify-skill.mjs <launch\|doctor\|drive <feature\|all>\|cleanup> [--run-id <id>] [--artifacts <dir>]` |
+| [sync-shared.mjs](../../../../scripts/sync-shared.mjs) | Copies `shared/` contracts into all four skills or checks for drift with `--check`. | `node scripts/sync-shared.mjs [--check]` |

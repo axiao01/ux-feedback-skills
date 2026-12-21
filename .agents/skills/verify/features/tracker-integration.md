@@ -1,0 +1,32 @@
+# Framework trackers and ingest endpoint
+
+Each skill's tracker guide explains how to mount the collector, tag interactive elements with `data-track`, handle framework-specific DOM or router rules, and send bounded batches to `POST /api/ux-telemetry`.
+
+## Sub-features
+
+- `tracker-framework-tokens` verifies Next.js, React, Vue 3, and Vuetify 3 required router, plugin, env var, and DOM tokens.
+- `tracker-snippets` verifies `data-track="checkout.submit"` code snippets (`tsx` for Next.js and React, `vue` SFCs for Vue 3 and Vuetify 3 including `v-form`, `v-text-field`, `v-btn`, `v-dialog`, and `data-ux-private`).
+- `tracker-cross-doc` verifies `/api/ux-telemetry`, `lib/ux-telemetry/store.ts`, `ux_events`, and `data-ux-private` consistency across every skill.
+- `tracker-ingest-http` probes a local `POST /api/ux-telemetry` endpoint with valid, non-JSON, oversized, over-batch, and unknown-type payloads and reads back persisted records.
+
+## How to get to it (user POV)
+
+- Follow Mode 1 Step 3 in the skill matching your stack to wire the client collector and `POST /api/ux-telemetry` endpoint.
+- Post sample valid and invalid batches to `/api/ux-telemetry` and inspect the stored records.
+
+## Driving it with verify-skill.mjs
+
+Preconditions:
+
+- Node.js 22 or newer is installed.
+- `node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-tracker` exited `0`.
+- `node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-tracker` exited `0` with `"ok": true`.
+
+- **Validate tracker docs and probe `/api/ux-telemetry`.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive tracker-integration --run-id verify-tracker`. Exit code is `0`, stdout prints `"ok": true`, and all 8 checks pass.
+- **Inspect persisted ingest proof.** Read `<artifactsDir>/tracker-integration.json` and `<artifactsDir>/tracker-integration.log`. The JSON output confirms valid batch HTTP `202` with `accepted: 2`, persisted records have `route: "/checkout"` and redacted email, unknown types dropped, non-JSON `400`, >64 KB `413`, and 51-event batch `400`.
+- **Clean up staging.** Run `node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-tracker`. Stdout reports `"stagingRemoved": true` and lists `tracker-integration.json` and `tracker-integration.log` under `survivingArtifacts`.
+
+## Gotchas
+
+- The HTTP probe starts and closes an ephemeral server on `127.0.0.1:0` inside the single `drive tracker-integration` command. On Windows sandboxes, never split server start and probe across separate shell calls.
+- Live DOM signals (`rage_click`, `dead_click`, Vuetify `.v-overlay-container` teleports, `v-form` `:rules` validation, and `sendBeacon` on `pagehide`) still require running against a real target app after Mode 1 instrumentation.
