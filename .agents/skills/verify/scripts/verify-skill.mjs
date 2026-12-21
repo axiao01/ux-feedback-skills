@@ -1940,6 +1940,9 @@ async function driveStorageAnalytics(manifest) {
 		"Suggested UI/UX change:",
 		"Metric to verify:",
 		"<20 sessions",
+		"Delta vs. prior window",
+		"--compare-prev",
+		"ux-report.mjs",
 	];
 	const missingReportTokens = [];
 	for (const skill of TARGET_SKILLS) {
@@ -1951,6 +1954,190 @@ async function driveStorageAnalytics(manifest) {
 		}
 	}
 	check("all_skills_report_template_complete", missingReportTokens.length === 0, missingReportTokens, []);
+
+	// Validate ux-report.mjs CLI templates (ESM syntax via node --check, required flags, read-only env vars, zero writes).
+	const mjsBlocks = blocks.filter((b) => b.lang === "mjs");
+	const mjsSpecs = [
+		{ name: "mongodb", heading: "MongoDB Read-Only Report Script", envVar: "MONGODB_READONLY_URI" },
+		{ name: "sql", heading: "SQL Read-Only Report Script", envVar: "DATABASE_READONLY_URL" },
+	];
+	const writePattern = /\b(insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany|INSERT\s+INTO|UPDATE\s+ux_events|DELETE\s+FROM)\b/i;
+	const mjsIssues = [];
+	const mjsFound = [];
+	for (const spec of mjsSpecs) {
+		const block = mjsBlocks.find((b) => b.heading.includes(spec.heading));
+		if (!block) {
+			mjsIssues.push(`${spec.name}: missing mjs block under "${spec.heading}"`);
+			continue;
+		}
+		mjsFound.push(spec.name);
+		const tmpFile = path.join(os.tmpdir(), `ux-report-check-${manifest.runId}-${spec.name}.mjs`);
+		try {
+			fs.writeFileSync(tmpFile, block.code, "utf8");
+			execFileSync(process.execPath, ["--check", tmpFile], { stdio: ["ignore", "pipe", "pipe"] });
+		} catch (err) {
+			const msg = (err.stderr || err.message || "").toString().trim();
+			mjsIssues.push(`${spec.name}: node --check failed: ${msg}`);
+		} finally {
+			if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+		}
+		for (const token of ["--days", "--compare-prev", "--format", spec.envVar]) {
+			if (!block.code.includes(token)) {
+				mjsIssues.push(`${spec.name}: missing ${token}`);
+			}
+		}
+		const writeMatch = block.code.match(writePattern);
+		if (writeMatch) {
+			mjsIssues.push(`${spec.name}: disallowed write token "${writeMatch[0]}"`);
+		}
+	}
+	check(
+		"ux_report_mjs_templates_valid",
+		mjsFound.length === 2 && mjsIssues.length === 0,
+		{ found: mjsFound, issues: mjsIssues },
+		"MongoDB and SQL ux-report.mjs templates pass node --check, include flags & read-only env vars, and contain zero write calls",
+	);
+
+	// Execute extracted comparison window & delta contract in node:vm.
+	const deltaBlock = tsBlocks.find(
+		(b) => b.code.includes("buildComparisonWindows") && b.code.includes("computeHotspotDeltas"),
+	);
+	let deltaHelpers = null;
+	if (deltaBlock) {
+		const strippedDelta = stripTsSafe(deltaBlock.code).replace(/^export\s+/gm, "");
+		deltaHelpers = vm.runInNewContext(
+			`${strippedDelta}\n({ buildComparisonWindows, computeHotspotDeltas, formatDeltaLine });`,
+			{},
+		);
+	}
+
+	let windowCheckOk = false;
+	let windowObserved = { error: "delta helper block not found" };
+	if (deltaHelpers) {
+		const anchor = new Date("2026-12-20T00:00:00.000Z");
+		const win = deltaHelpers.buildComparisonWindows(14, anchor);
+		const expectedSpan = 14 * 86_400_000;
+		const invalidValues = [0, 91, 1.5, -7];
+		const invalidResults = invalidValues.map((val) => {
+			try {
+				deltaHelpers.buildComparisonWindows(val, anchor);
+				return { val, threwRangeError: false };
+			} catch (err) {
+				// Use err.name because node:vm throws errors from its own realm.
+				return { val, threwRangeError: err?.name === "RangeError" };
+			}
+		});
+		windowCheckOk =
+			win.days === 14 &&
+			win.to.getTime() === anchor.getTime() &&
+			win.to.getTime() - win.from.getTime() === expectedSpan &&
+			win.from.getTime() - win.prevFrom.getTime() === expectedSpan &&
+			win.prevTo.getTime() === win.from.getTime() - 1 &&
+			invalidResults.every((r) => r.threwRangeError);
+		windowObserved = {
+			days: win.days,
+			currentSpanMs: win.to.getTime() - win.from.getTime(),
+			prevSpanMs: win.from.getTime() - win.prevFrom.getTime(),
+			prevToOffsetFromStartMs: win.prevTo.getTime() - win.from.getTime(),
+			invalidResults,
+		};
+	}
+	check(
+		"comparison_windows_disjoint_and_bounded",
+		windowCheckOk,
+		windowObserved,
+		"Disjoint equal 14-day windows with prevTo === from - 1 and RangeError for 0, 91, 1.5, -7",
+	);
+
+	let deltaCheckOk = false;
+	let deltaObserved = { error: "delta helper block not found" };
+	if (deltaHelpers) {
+		const curRows = [
+			{ route: "/checkout", type: "rage_click", target: "checkout.submit", deviceClass: "mobile", eventCount: 6, uniqueSessions: 4 },
+			{ route: "/cart", type: "dead_click", target: "cart.promo", deviceClass: "desktop", eventCount: 12, uniqueSessions: 10 },
+			{ route: "/home", type: "perf_slow", target: "home.hero", deviceClass: "mobile", eventCount: 5, uniqueSessions: 5 },
+			{ route: "/settings", type: "js_error", target: null, deviceClass: "desktop", eventCount: 3, uniqueSessions: 3 },
+		];
+		const prevRows = [
+			{ route: "/checkout", type: "rage_click", target: "checkout.submit", deviceClass: "mobile", eventCount: 40, uniqueSessions: 33 },
+			{ route: "/cart", type: "dead_click", target: "cart.promo", deviceClass: "desktop", eventCount: 2, uniqueSessions: 2 },
+			{ route: "/home", type: "perf_slow", target: "home.hero", deviceClass: "mobile", eventCount: 5, uniqueSessions: 5 },
+			{ route: "/legacy", type: "api_error", target: "legacy.fetch", deviceClass: "mobile", eventCount: 8, uniqueSessions: 4 },
+		];
+		const summary = deltaHelpers.computeHotspotDeltas(curRows, prevRows, 190, 184);
+		const byRoute = Object.fromEntries(summary.deltas.map((d) => [d.route, d]));
+		const improvedLine = byRoute["/checkout"] ? deltaHelpers.formatDeltaLine(byRoute["/checkout"]) : "";
+		const nullTargetLine = byRoute["/settings"] ? deltaHelpers.formatDeltaLine(byRoute["/settings"]) : "";
+		const zeroEmpty = deltaHelpers.computeHotspotDeltas([], [], 0, 0);
+		const zeroCur = deltaHelpers.computeHotspotDeltas([], [prevRows[0]], 0, 25);
+		const lowPrev = deltaHelpers.computeHotspotDeltas(curRows, prevRows, 20, 19);
+		const lowCur = deltaHelpers.computeHotspotDeltas(curRows, prevRows, 19, 20);
+		const notLow = deltaHelpers.computeHotspotDeltas(curRows, prevRows, 20, 20);
+
+		const sortedOk = summary.deltas.every((d, i) => {
+			if (i === 0) return true;
+			const p = summary.deltas[i - 1];
+			const pMax = Math.max(p.currentSessions, p.prevSessions);
+			const dMax = Math.max(d.currentSessions, d.prevSessions);
+			if (pMax !== dMax) return pMax > dMax;
+			return Math.abs(p.deltaPctPoints) >= Math.abs(d.deltaPctPoints);
+		});
+
+		const allFinite = summary.deltas
+			.concat(zeroCur.deltas)
+			.every(
+				(d) =>
+					Number.isFinite(d.currentRatePct) &&
+					Number.isFinite(d.prevRatePct) &&
+					Number.isFinite(d.deltaPctPoints),
+			);
+
+		deltaCheckOk =
+			byRoute["/checkout"]?.status === "improved" &&
+			byRoute["/checkout"]?.prevRatePct === 17.9 &&
+			byRoute["/checkout"]?.currentRatePct === 2.1 &&
+			byRoute["/checkout"]?.deltaPctPoints === -15.8 &&
+			byRoute["/cart"]?.status === "regressed" &&
+			byRoute["/home"]?.status === "unchanged" &&
+			byRoute["/settings"]?.status === "new" &&
+			byRoute["/legacy"]?.status === "resolved" &&
+			sortedOk &&
+			allFinite &&
+			zeroEmpty.lowConfidence === true &&
+			zeroEmpty.deltas.length === 0 &&
+			zeroCur.deltas[0]?.currentRatePct === 0 &&
+			lowPrev.lowConfidence === true &&
+			lowCur.lowConfidence === true &&
+			notLow.lowConfidence === false &&
+			summary.lowConfidence === false &&
+			improvedLine.includes("`rage_click`") &&
+			improvedLine.includes("`checkout.submit`") &&
+			improvedLine.includes("17.9% -> 2.1%") &&
+			improvedLine.includes("-15.8pp") &&
+			improvedLine.includes("improved") &&
+			nullTargetLine.includes("(none)");
+
+		deltaObserved = {
+			statuses: Object.fromEntries(summary.deltas.map((d) => [d.route, d.status])),
+			checkout: byRoute["/checkout"],
+			improvedLine,
+			nullTargetLine,
+			sortedOk,
+			allFinite,
+			lowConfidenceCases: {
+				zeroEmpty: zeroEmpty.lowConfidence,
+				lowPrev: lowPrev.lowConfidence,
+				lowCur: lowCur.lowConfidence,
+				notLow: notLow.lowConfidence,
+			},
+		};
+	}
+	check(
+		"hotspot_deltas_computed_accurately",
+		deltaCheckOk,
+		deltaObserved,
+		"All 5 statuses, sorting, 0-session safety, lowConfidence boundary, and formatDeltaLine match contract",
+	);
 
 	return writeEvidence(
 		manifest,
