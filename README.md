@@ -18,6 +18,7 @@
   </p>
   <p>
     <a href="#how-it-works">How it works</a> ·
+    <a href="#end-to-end-example">End-to-end example</a> ·
     <a href="#quick-start">Quick start</a> ·
     <a href="#what-gets-tracked">What gets tracked</a> ·
     <a href="#privacy-and-guardrails">Privacy and guardrails</a> ·
@@ -33,6 +34,16 @@ Every skill in this repository runs in two distinct phases.
 
 1. **Mode 1, Instrument.** Adds a lightweight, privacy-safe client collector, a `POST /api/ux-telemetry` ingest endpoint, and a thin storage adapter wired into the database your app already uses.
 2. **Mode 2, Analyze and suggest.** Runs bounded, read-only aggregations over an explicit date window, maps top friction hotspots back to exact routes and components, and presents a prioritized UX report for your approval before editing UI code.
+
+## End-to-end example
+
+![End-to-end UX feedback walkthrough: friction signal, Mode 2 report, approved diff, and verified post-fix delta](assets/end-to-end-walkthrough.svg)
+
+Run [examples/checkout-friction-demo/run-demo.mjs](examples/checkout-friction-demo/run-demo.mjs) with Node.js 22 or newer to execute the before-and-after SQL hotspot queries in memory via `node:sqlite`:
+
+```bash
+node examples/checkout-friction-demo/run-demo.mjs
+```
 
 ## Quick start
 
@@ -206,8 +217,12 @@ node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-1
 ├── LICENSE
 ├── README.md
 ├── assets/
+│   ├── end-to-end-walkthrough.svg
 │   ├── logo.png
 │   └── ux-feedback-loop.svg
+├── examples/
+│   └── checkout-friction-demo/
+│       └── run-demo.mjs
 ├── scripts/
 │   └── sync-shared.mjs
 ├── shared/
