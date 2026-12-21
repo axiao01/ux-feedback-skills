@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="title desc">
+  <title id="title">ux-feedback-skills closed-loop workflow</title>
+  <desc id="desc">Mode 1 instruments Next.js, React, Vue 3, or Vuetify 3 to send privacy-safe events to POST /api/ux-telemetry into your own database. Mode 2 runs bounded read-only aggregations to map friction hotspots to code and present a prioritized UX report. After human approval, the agent ships a minimal UI fix and re-measures in production.</desc>
+  <defs>
+    <linearGradient id="arrow-1-2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="arrow-2-3" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <linearGradient id="return-loop" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <clipPath id="card1-clip">
+      <rect x="44" y="72" width="330" height="268" rx="14" />
+    </clipPath>
+    <clipPath id="card2-clip">
+      <rect x="435" y="72" width="330" height="268" rx="14" />
+    </clipPath>
+    <clipPath id="card3-clip">
+      <rect x="826" y="72" width="330" height="268" rx="14" />
+    </clipPath>
+    <marker id="head-cyan" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10 6 L 1 11 z" fill="#38BDF8" />
+    </marker>
+    <marker id="head-indigo" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10 6 L 1 11 z" fill="#6366F1" />
+    </marker>
+    <marker id="head-emerald" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 1 1 L 10 6 L 1 11 z" fill="#10B981" />
+    </marker>
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#334155" fill-opacity="0.35" />
+    </pattern>
+  </defs>
+
+  <style>
+    .sans { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+  </style>
+
+  <!-- Outer rounded container -->
+  <rect x="8" y="8" width="1184" height="484" rx="20" fill="#0F172A" stroke="#1E293B" stroke-width="2" />
+  <rect x="8" y="8" width="1184" height="484" rx="20" fill="url(#dot-grid)" />
+
+  <!-- Subtle top header -->
+  <text x="600" y="45" text-anchor="middle" class="sans" font-size="12" font-weight="600" letter-spacing="2.4" fill="#94A3B8">
+    CLOSED-LOOP UX TELEMETRY
+  </text>
+
+  <!-- Card 1: Mode 1 Instrument -->
+  <g>
+    <rect x="44" y="72" width="330" height="268" rx="14" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <rect x="44" y="72" width="330" height="5" fill="#10B981" clip-path="url(#card1-clip)" />
+
+    <rect x="68" y="96" width="76" height="24" rx="12" fill="#10B981" fill-opacity="0.16" stroke="#10B981" stroke-opacity="0.45" stroke-width="1" />
+    <text x="106" y="112" text-anchor="middle" class="sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#34D399">MODE 1</text>
+
+    <!-- Pointer icon -->
+    <g transform="translate(326, 94)" fill="none" stroke="#10B981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 4 3 L 20 11 L 12.5 13.5 L 10 21 Z" fill="#10B981" fill-opacity="0.2" />
+    </g>
+
+    <text x="68" y="156" class="sans" font-size="23" font-weight="700" fill="#F8FAFC">Instrument</text>
+    <text x="68" y="185" class="sans" font-size="13.5" fill="#CBD5E1">Next.js · React · Vue 3 · Vuetify 3</text>
+    <line x1="68" y1="202" x2="350" y2="202" stroke="#334155" stroke-width="1" />
+
+    <circle cx="74" cy="227" r="3" fill="#10B981" />
+    <text x="86" y="232" class="sans" font-size="13.5" fill="#CBD5E1">Privacy-safe client collector</text>
+
+    <rect x="68" y="248" width="236" height="32" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1" />
+    <text x="186" y="269" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#34D399">POST /api/ux-telemetry</text>
+
+    <circle cx="74" cy="306" r="3" fill="#10B981" />
+    <text x="86" y="311" class="sans" font-size="13.5" fill="#94A3B8">No raw input values or PII</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="378" y1="206" x2="427" y2="206" stroke="url(#arrow-1-2)" stroke-width="3" stroke-linecap="round" marker-end="url(#head-cyan)" />
+
+  <!-- Card 2: Your Database -->
+  <g>
+    <rect x="435" y="72" width="330" height="268" rx="14" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <rect x="435" y="72" width="330" height="5" fill="#38BDF8" clip-path="url(#card2-clip)" />
+
+    <rect x="459" y="96" width="104" height="24" rx="12" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1" />
+    <text x="511" y="112" text-anchor="middle" class="sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#7DD3FC">YOUR STORE</text>
+
+    <!-- Database icon -->
+    <g transform="translate(717, 94)" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="12" cy="6" rx="9" ry="3.5" fill="#38BDF8" fill-opacity="0.2" />
+      <path d="M 3 6 L 3 18 C 3 20 7 21.5 12 21.5 C 17 21.5 21 20 21 18 L 21 6" />
+      <path d="M 3 12 C 3 14 7 15.5 12 15.5 C 17 15.5 21 14 21 12" />
+    </g>
+
+    <text x="459" y="156" class="sans" font-size="23" font-weight="700" fill="#F8FAFC">Your Database</text>
+    <text x="459" y="185" class="sans" font-size="13.5" fill="#CBD5E1">MongoDB · Postgres · Prisma · Drizzle</text>
+    <line x1="459" y1="202" x2="741" y2="202" stroke="#334155" stroke-width="1" />
+
+    <rect x="459" y="216" width="268" height="32" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1" />
+    <text x="593" y="237" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#7DD3FC">ux_events collection / table</text>
+
+    <circle cx="465" cy="274" r="3" fill="#38BDF8" />
+    <text x="477" y="279" class="sans" font-size="13.5" fill="#CBD5E1">Anonymous sessionId · 60-day TTL</text>
+
+    <circle cx="465" cy="306" r="3" fill="#38BDF8" />
+    <text x="477" y="311" class="sans" font-size="13.5" fill="#94A3B8">Zero third-party analytics vendors</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="769" y1="206" x2="818" y2="206" stroke="url(#arrow-2-3)" stroke-width="3" stroke-linecap="round" marker-end="url(#head-indigo)" />
+
+  <!-- Card 3: Mode 2 Analyze & Suggest -->
+  <g>
+    <rect x="826" y="72" width="330" height="268" rx="14" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <rect x="826" y="72" width="330" height="5" fill="#6366F1" clip-path="url(#card3-clip)" />
+
+    <rect x="850" y="96" width="76" height="24" rx="12" fill="#6366F1" fill-opacity="0.18" stroke="#6366F1" stroke-opacity="0.5" stroke-width="1" />
+    <text x="888" y="112" text-anchor="middle" class="sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#A5B4FC">MODE 2</text>
+
+    <!-- Chart icon -->
+    <g transform="translate(1108, 94)" fill="none" stroke="#818CF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 4 20 L 4 12" />
+      <path d="M 10 20 L 10 6" />
+      <path d="M 16 20 L 16 10" />
+      <path d="M 22 20 L 22 4" />
+    </g>
+
+    <text x="850" y="156" class="sans" font-size="23" font-weight="700" fill="#F8FAFC">Analyze &amp; Suggest</text>
+    <text x="850" y="185" class="sans" font-size="13.5" fill="#CBD5E1">Code-backed UX diagnostics</text>
+    <line x1="850" y1="202" x2="1132" y2="202" stroke="#334155" stroke-width="1" />
+
+    <circle cx="856" cy="227" r="3" fill="#818CF8" />
+    <text x="868" y="232" class="sans" font-size="13.5" fill="#CBD5E1">Bounded read-only aggregations</text>
+
+    <circle cx="856" cy="253" r="3" fill="#818CF8" />
+    <text x="868" y="258" class="sans" font-size="13.5" fill="#CBD5E1">Ranked by unique affected sessions</text>
+
+    <circle cx="856" cy="279" r="3" fill="#818CF8" />
+    <text x="868" y="284" class="sans" font-size="13.5" fill="#CBD5E1">Maps hotspots to exact components</text>
+
+    <circle cx="856" cy="306" r="3" fill="#818CF8" />
+    <text x="868" y="311" class="sans" font-size="13.5" fill="#94A3B8">Prioritized UX report for review</text>
+  </g>
+
+  <!-- Return feedback loop path: Card 3 bottom -> Card 1 bottom -->
+  <path d="M 991 344 L 991 404 Q 991 428 967 428 L 233 428 Q 209 428 209 404 L 209 350"
+        fill="none" stroke="url(#return-loop)" stroke-width="3" stroke-linecap="round" marker-end="url(#head-emerald)" />
+
+  <!-- Pill label centered on return loop -->
+  <g>
+    <rect x="278" y="406" width="644" height="44" rx="22" fill="#0F172A" stroke="#10B981" stroke-width="1.5" />
+    <text x="600" y="433" text-anchor="middle" class="sans" font-size="14" font-weight="600" fill="#E2E8F0">
+      Human approves   <tspan fill="#34D399">→</tspan>   Agent ships minimal UI fix   <tspan fill="#38BDF8">→</tspan>   Re-measure in production
+    </text>
+  </g>
+</svg>
