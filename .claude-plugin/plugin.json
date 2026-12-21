@@ -1,0 +1,24 @@
+{
+  "name": "ux-feedback-skills",
+  "version": "1.0.0",
+  "description": "Four privacy-safe UX telemetry and Mode 2 feedback skills for Next.js, React, Vue 3, and Vuetify 3 using your own database.",
+  "author": {
+    "name": "axiao01",
+    "url": "https://github.com/axiao01"
+  },
+  "homepage": "https://github.com/axiao01/ux-feedback-skills",
+  "repository": "https://github.com/axiao01/ux-feedback-skills",
+  "license": "MIT",
+  "keywords": [
+    "ux-telemetry",
+    "ux-feedback",
+    "agent-skills",
+    "claude-code",
+    "nextjs",
+    "react",
+    "vue",
+    "vuetify",
+    "mongodb",
+    "postgresql"
+  ]
+}
