@@ -917,7 +917,7 @@ async function driveSkillInstall(manifest) {
 	const checks = [];
 	const check = (name, pass, observed, expected) => checks.push({ name, pass, observed, expected });
 
-	const expectedAgents = ["Devin", "Codex", "Antigravity", "Factory Droid"];
+	const expectedAgents = ["Claude Code", "Devin", "Codex", "Antigravity", "Factory Droid"];
 	const frontmatterIssues = [];
 	const sizeReport = {};
 	const brokenLinks = [];
@@ -1005,17 +1005,119 @@ async function driveSkillInstall(manifest) {
 		brokenLinks,
 	}, "Zero broken relative links across repo and all 4 staged skills");
 
-	const claudePaths = [".claude", ".claude-plugin", path.join(".claude", "skills")];
-	const foundClaudePaths = [];
-	for (const rel of claudePaths) {
-		if (fs.existsSync(path.join(REPO_ROOT, rel))) foundClaudePaths.push(`repo:${rel}`);
-		for (const skill of TARGET_SKILLS) {
-			if (fs.existsSync(path.join(manifest.installedSkillDirs[skill.name], rel))) {
-				foundClaudePaths.push(`${skill.name}:${rel}`);
+	const manifestIssues = [];
+	const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+	const pluginPath = path.join(REPO_ROOT, ".claude-plugin", "plugin.json");
+	const marketplacePath = path.join(REPO_ROOT, ".claude-plugin", "marketplace.json");
+	const checkSkillPaths = (label, skillsList) => {
+		if (!Array.isArray(skillsList)) {
+			manifestIssues.push(`${label}: skills must be an array`);
+			return;
+		}
+		for (const entry of skillsList) {
+			if (typeof entry !== "string" || entry.trim().length === 0) {
+				manifestIssues.push(`${label}: invalid skills entry`);
+				continue;
+			}
+			const resolved = path.resolve(REPO_ROOT, entry);
+			if (!isPathInside(resolved, REPO_ROOT) || !fs.existsSync(resolved)) {
+				manifestIssues.push(`${label}: missing or out-of-repo skill path ${entry}`);
+			}
+		}
+	};
+
+	let pluginJson = null;
+	if (!fs.existsSync(pluginPath)) {
+		manifestIssues.push("missing .claude-plugin/plugin.json");
+	} else {
+		try {
+			pluginJson = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
+		} catch (err) {
+			manifestIssues.push(`plugin.json parse error: ${err.message}`);
+		}
+	}
+	if (pluginJson) {
+		if (pluginJson.name !== "ux-feedback-skills") {
+			manifestIssues.push(`plugin.json: name=${pluginJson.name}`);
+		}
+		if (typeof pluginJson.version !== "string" || !semverRe.test(pluginJson.version)) {
+			manifestIssues.push(`plugin.json: invalid semver version=${pluginJson.version}`);
+		}
+		if (typeof pluginJson.description !== "string" || pluginJson.description.trim().length === 0) {
+			manifestIssues.push("plugin.json: missing description");
+		}
+		if (pluginJson.license !== "MIT") {
+			manifestIssues.push(`plugin.json: license=${pluginJson.license}`);
+		}
+		if (typeof pluginJson.author?.name !== "string" || pluginJson.author.name.trim().length === 0) {
+			manifestIssues.push("plugin.json: missing author.name");
+		}
+		if (pluginJson.skills !== undefined) {
+			checkSkillPaths("plugin.json", pluginJson.skills);
+		}
+	}
+
+	let marketplaceJson = null;
+	if (!fs.existsSync(marketplacePath)) {
+		manifestIssues.push("missing .claude-plugin/marketplace.json");
+	} else {
+		try {
+			marketplaceJson = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
+		} catch (err) {
+			manifestIssues.push(`marketplace.json parse error: ${err.message}`);
+		}
+	}
+	let marketplaceEntry = null;
+	if (marketplaceJson) {
+		if (typeof marketplaceJson.name !== "string" || marketplaceJson.name.trim().length === 0) {
+			manifestIssues.push("marketplace.json: missing name");
+		}
+		if (typeof marketplaceJson.owner?.name !== "string" || marketplaceJson.owner.name.trim().length === 0) {
+			manifestIssues.push("marketplace.json: missing owner.name");
+		}
+		if (!Array.isArray(marketplaceJson.plugins)) {
+			manifestIssues.push("marketplace.json: plugins must be an array");
+		} else {
+			marketplaceEntry = marketplaceJson.plugins.find(
+				(p) => p?.name === "ux-feedback-skills" && p?.source === "./",
+			);
+			if (!marketplaceEntry) {
+				manifestIssues.push('marketplace.json: missing plugin entry { name: "ux-feedback-skills", source: "./" }');
+			}
+			for (const entry of marketplaceJson.plugins) {
+				if (entry?.skills !== undefined) {
+					checkSkillPaths(`marketplace.json[${entry?.name ?? "unknown"}]`, entry.skills);
+				}
 			}
 		}
 	}
-	check("no_claude_packaging_manifests", foundClaudePaths.length === 0, foundClaudePaths, []);
+
+	const straySkillClaudePaths = [];
+	const skillClaudeDirs = [".claude", ".claude-plugin"];
+	for (const skill of TARGET_SKILLS) {
+		for (const rel of skillClaudeDirs) {
+			if (fs.existsSync(path.join(SKILLS_SRC_DIR, skill.name, rel))) {
+				straySkillClaudePaths.push(`repo:${skill.name}/${rel}`);
+			}
+			if (fs.existsSync(path.join(manifest.installedSkillDirs[skill.name], rel))) {
+				straySkillClaudePaths.push(`staged:${skill.name}/${rel}`);
+			}
+		}
+	}
+	if (straySkillClaudePaths.length > 0) {
+		manifestIssues.push(`stray Claude folders inside skills: ${straySkillClaudePaths.join(", ")}`);
+	}
+	check(
+		"claude_plugin_manifests_valid",
+		manifestIssues.length === 0,
+		{
+			issues: manifestIssues,
+			pluginVersion: pluginJson?.version ?? null,
+			marketplacePlugins: Array.isArray(marketplaceJson?.plugins) ? marketplaceJson.plugins.length : 0,
+			straySkillClaudePaths,
+		},
+		"Valid .claude-plugin/plugin.json and .claude-plugin/marketplace.json with no stray Claude dirs inside skills/",
+	);
 
 	const readmeText = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
 	const missingFromReadme = TARGET_SKILLS.map((s) => s.name).filter((name) => !readmeText.includes(name));
@@ -1024,7 +1126,25 @@ async function driveSkillInstall(manifest) {
 	const missingTreePaths = readmeTreePaths.filter(
 		(rel) => !fs.existsSync(path.join(REPO_ROOT, rel)),
 	);
-	check("readme_lists_all_skills_and_install", missingFromReadme.length === 0 && readmeText.includes(".agents/skills"), missingFromReadme, []);
+	const hasAgentsSkills = readmeText.includes(".agents/skills");
+	const hasClaudeSkills = readmeText.includes(".claude/skills");
+	const hasClaudePlugin = readmeText.includes("claude plugin");
+	check(
+		"readme_lists_all_skills_and_install",
+		missingFromReadme.length === 0 && hasAgentsSkills && hasClaudeSkills && hasClaudePlugin,
+		{
+			missingSkills: missingFromReadme,
+			hasAgentsSkills,
+			hasClaudeSkills,
+			hasClaudePlugin,
+		},
+		{
+			missingSkills: [],
+			hasAgentsSkills: true,
+			hasClaudeSkills: true,
+			hasClaudePlugin: true,
+		},
+	);
 	check(
 		"readme_tree_paths_exist",
 		readmeTreePaths.length > 0 && missingTreePaths.length === 0,
