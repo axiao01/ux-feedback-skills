@@ -197,11 +197,11 @@ db.ux_events.aggregate([
 
 ## SQL & ORM Adapters (Postgres, Prisma, Drizzle, SQLite)
 
-Use the same `UxTelemetryStore` contract with a dedicated `ux_events` table. Store `timestamp` in UTC (`TIMESTAMPTZ` in PostgreSQL, or ISO-8601 UTC `TEXT` in SQLite) and map `event.meta?.fieldName ?? null` into `field_name` so `COALESCE(target_track_id, target_selector, field_name)` stays portable ANSI SQL.
+Use the same `UxTelemetryStore` contract with a dedicated `ux_events` table. Store `timestamp` in UTC (`TIMESTAMPTZ` in PostgreSQL, or ISO-8601 UTC `TEXT` strings with millisecond precision and trailing `Z` in SQLite, such as `new Date(...).toISOString()`). SQLite compares `TEXT` timestamps lexicographically, so mixed formats break range filters. Map `event.meta?.fieldName ?? null` into `field_name` so `COALESCE(target_track_id, target_selector, field_name)` stays portable ANSI SQL.
 
 ### Table & Indexes (`ux_events`)
 
-Run this DDL once in a migration or setup script:
+Run this DDL once in a migration or setup script (PostgreSQL deployments may use `JSONB` instead of `TEXT` for `meta_json`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS ux_events (
@@ -283,16 +283,18 @@ export const uxEvents = pgTable(
 
 ### Retention Cleanup
 
-Schedule a periodic job (or monthly table partitioning) to delete rows older than 60 days. Pass a UTC timestamp 60 days prior as `:cutoff_ts` (for example `NOW() - INTERVAL '60 days'` in PostgreSQL, or an ISO-8601 UTC string in app code or SQLite):
+Schedule a periodic job (or monthly table partitioning) to delete rows older than 60 days. Pass a UTC timestamp value computed in app code (for example `new Date(Date.now() - 60 * 86_400_000).toISOString()`) as `:cutoff_ts`:
 
 ```sql
 DELETE FROM ux_events
 WHERE timestamp < :cutoff_ts;
 ```
 
+In PostgreSQL, callers running inline SQL can use `DELETE FROM ux_events WHERE timestamp < NOW() - INTERVAL '60 days';` directly.
+
 ### Mode 2 SQL Queries (Read-Only)
 
-These ANSI SQL queries use named parameters (`:from_ts`, `:to_ts`, `:target_route`) and run identically on PostgreSQL 12+ and SQLite 3.25+.
+These queries use portable ANSI SQL for PostgreSQL 12+ and SQLite 3.25+. Adapt parameter placeholders to your driver (`$1, $2` for `pg`, tagged template parameters for Prisma `$queryRaw` or Drizzle `sql`, and `:name` for SQLite / `node:sqlite`).
 
 #### 1. Top Friction Hotspots (Ranked by Unique Affected Sessions)
 
@@ -332,7 +334,7 @@ LIMIT 25;
 
 #### 3. Sample Anonymized Friction Session Timelines
 
-Select up to 8 most recently affected sessions for `:target_route`, then return up to 40 chronological steps per session:
+Select up to 8 most recently affected sessions for `:target_route`, then return the first 40 chronological steps in the window per session (matching MongoDB Pipeline 3's `$slice: 40` cap):
 
 ```sql
 WITH friction_sessions AS (
@@ -354,7 +356,7 @@ ranked_steps AS (
     e.timestamp AS t,
     e.type,
     e.route,
-    COALESCE(e.target_track_id, e.target_selector) AS target,
+    COALESCE(e.target_track_id, e.target_selector, e.field_name) AS target,
     e.duration_ms,
     e.meta_json,
     ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.timestamp ASC) AS step_num
@@ -377,6 +379,8 @@ ORDER BY session_id ASC, t ASC;
 ```
 
 #### 4. Back-Navigation Loops
+
+Comparing opposite route pairs (such as `/cart -> /checkout` and `/checkout -> /cart`) highlights immediate back-navigation loops, matching MongoDB Pipeline 4.
 
 ```sql
 SELECT

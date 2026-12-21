@@ -26,12 +26,12 @@ Preconditions:
 - `node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-storage` exited `0` and seeded 10 `/checkout` friction sessions (`sess-long` with 46 events), 1 noisy `/pricing` session with 15 rage clicks, and 30-day-old `/legacy` events.
 - `node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-storage` exited `0` with `"ok": true`.
 
-- **Execute extracted index, pipeline, and SQL code.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --run-id verify-storage`. Exit code is `0`, stdout prints `"ok": true`, and all 19 checks pass.
+- **Execute extracted index, pipeline, and SQL code.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --run-id verify-storage`. Exit code is `0`, stdout prints `"ok": true`, and all 20 checks pass.
 - **Inspect aggregation and SQL proof.** Read `<artifactsDir>/storage-analytics.json` and `<artifactsDir>/storage-analytics.log`. The JSON output confirms MongoDB and SQL `/checkout` `rage_click` (`10` unique sessions, `10` events) outranks `/pricing` (`1` unique session, `15` events), `returnedTimelines: 8`, `longSessionStepCount: 40`, `chronological: true`, zero Mode 2 mutations, and retention deletion of exactly the `2` `/legacy` rows.
 - **Clean up staging.** Run `node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-storage`. Stdout reports `"stagingRemoved": true` and lists `storage-analytics.json` and `storage-analytics.log` under `survivingArtifacts`.
 
 ## Gotchas
 
 - The in-memory MongoDB evaluator executes the exact JS pipelines extracted from `staged/shared/storage-adapters.md`. Adding a new MongoDB aggregation operator requires adding support for it in `verify-skill.mjs`.
-- The SQL blocks are ordered strictly: DDL (`[0]`), retention cleanup (`[1]`), hotspots (`[2]`), route metrics (`[3]`), timelines (`[4]`), and back-navigation loops (`[5]`).
+- SQL blocks are matched by section heading (`Table & Indexes`, `Retention Cleanup`, `Top Friction Hotspots`, `Route Traffic`, `Sample Anonymized Friction Session Timelines`, and `Back-Navigation Loops`) rather than block position.
 - SQL execution runs via `node:sqlite` (`DatabaseSync`). PostgreSQL-specific dialect details (`TIMESTAMPTZ`, `NOW() - INTERVAL '60 days'`, Prisma migrations, Drizzle runtime queries) and live MongoDB TTL expiry or index build options remain unverified against a live database server.

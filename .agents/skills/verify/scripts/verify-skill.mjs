@@ -550,7 +550,10 @@ function extractFencedBlocks(markdown) {
 	const regex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
 	let match;
 	while ((match = regex.exec(markdown)) !== null) {
-		blocks.push({ lang: match[1].toLowerCase(), code: match[2] });
+		const preceding = markdown.slice(0, match.index);
+		const headings = [...preceding.matchAll(/^#{2,6}\s+(.+)$/gm)];
+		const heading = headings.length ? headings[headings.length - 1][1].trim() : "";
+		blocks.push({ lang: match[1].toLowerCase(), code: match[2], heading });
 	}
 	return blocks;
 }
@@ -1568,7 +1571,28 @@ async function driveStorageAnalytics(manifest) {
 		">= 2 valid TypeScript blocks",
 	);
 	check("storage_adapters_js_pipelines_found", jsBlocks.length === 4, jsBlocks.length, 4);
-	check("storage_adapters_sql_blocks_found", sqlBlocks.length === 6, sqlBlocks.length, 6);
+	const findSqlByHeading = (fragment) =>
+		sqlBlocks.find((b) => b.heading.includes(fragment)) || null;
+	const sqlSections = {
+		ddl: { heading: "Table & Indexes", block: findSqlByHeading("Table & Indexes") },
+		retention: { heading: "Retention Cleanup", block: findSqlByHeading("Retention Cleanup") },
+		hotspots: { heading: "Top Friction Hotspots", block: findSqlByHeading("Top Friction Hotspots") },
+		routeMetrics: { heading: "Route Traffic", block: findSqlByHeading("Route Traffic") },
+		timelines: {
+			heading: "Sample Anonymized Friction Session Timelines",
+			block: findSqlByHeading("Sample Anonymized Friction Session Timelines"),
+		},
+		loops: { heading: "Back-Navigation Loops", block: findSqlByHeading("Back-Navigation Loops") },
+	};
+	const missingSqlSections = Object.entries(sqlSections)
+		.filter(([, entry]) => !entry.block)
+		.map(([key, entry]) => `${key} (${entry.heading})`);
+	check(
+		"storage_adapters_sql_sections_found",
+		missingSqlSections.length === 0,
+		{ foundCount: Object.keys(sqlSections).length - missingSqlSections.length, missingSqlSections },
+		"All 6 named SQL sections found by heading",
+	);
 
 	const frictionSets = jsBlocks
 		.filter((b) => /type:\s*\{\s*\$in:\s*\[/.test(b.code))
@@ -1587,12 +1611,11 @@ async function driveStorageAnalytics(manifest) {
 		"Pipelines 1 and 3 filter identical friction event sets including perf_slow",
 	);
 
-	const sqlFrictionSets = sqlBlocks
-		.filter((b) => /type\s+IN\s*\(/i.test(b.code))
-		.map((b) => {
-			const m = b.code.match(/type\s+IN\s*\(([^)]+)\)/i);
-			return [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((t) => t[1]).sort();
-		});
+	const sqlFrictionSets = sqlBlocks.flatMap((b) =>
+		[...b.code.matchAll(/type\s+IN\s*\(([^)]+)\)/gi)].map((m) =>
+			[...m[1].matchAll(/'([a-z0-9_]+)'/g)].map((t) => t[1]).sort(),
+		),
+	);
 	const sqlParityOk =
 		parityOk &&
 		sqlFrictionSets.length === 2 &&
@@ -1602,6 +1625,19 @@ async function driveStorageAnalytics(manifest) {
 		sqlParityOk,
 		sqlFrictionSets,
 		"SQL Queries 1 and 3 filter identical friction event sets as MongoDB Pipeline 1",
+	);
+
+	const timelineHasFieldName = Boolean(
+		sqlSections.timelines.block &&
+			/COALESCE\s*\(\s*e\.target_track_id\s*,\s*e\.target_selector\s*,\s*e\.field_name\s*\)/i.test(
+				sqlSections.timelines.block.code,
+			),
+	);
+	check(
+		"sql_timeline_includes_field_name",
+		timelineHasFieldName,
+		timelineHasFieldName,
+		"Query 3 COALESCE includes e.target_track_id, e.target_selector, e.field_name",
 	);
 
 	const indexBlock = tsBlocks.find((b) => b.code.includes("createIndex"));
@@ -1753,7 +1789,7 @@ async function driveStorageAnalytics(manifest) {
 	let sqlLoops = [];
 	const sqlTimelines = new Map();
 	try {
-		db.exec(sqlBlocks[0].code);
+		db.exec(sqlSections.ddl.block.code);
 		const sqlIndexes = db.prepare("PRAGMA index_list('ux_events')").all().map((row) => row.name);
 		check(
 			"sql_schema_and_indexes_created",
@@ -1793,13 +1829,13 @@ async function driveStorageAnalytics(manifest) {
 			to_ts: manifest.seedWindow.to,
 		};
 
-		sqlHotspots = db.prepare(sqlBlocks[2].code).all(windowParams);
-		sqlRouteMetrics = db.prepare(sqlBlocks[3].code).all(windowParams);
-		const sqlTimelineRows = db.prepare(sqlBlocks[4].code).all({
+		sqlHotspots = db.prepare(sqlSections.hotspots.block.code).all(windowParams);
+		sqlRouteMetrics = db.prepare(sqlSections.routeMetrics.block.code).all(windowParams);
+		const sqlTimelineRows = db.prepare(sqlSections.timelines.block.code).all({
 			...windowParams,
 			target_route: "/checkout",
 		});
-		sqlLoops = db.prepare(sqlBlocks[5].code).all(windowParams);
+		sqlLoops = db.prepare(sqlSections.loops.block.code).all(windowParams);
 
 		const sqlAfterHash = hashValue(db.prepare("SELECT * FROM ux_events ORDER BY event_id").all());
 
@@ -1877,7 +1913,7 @@ async function driveStorageAnalytics(manifest) {
 		);
 
 		const countBeforeRetention = db.prepare("SELECT COUNT(*) AS cnt FROM ux_events").get().cnt;
-		db.prepare(sqlBlocks[1].code).run({ cutoff_ts: manifest.seedWindow.from });
+		db.prepare(sqlSections.retention.block.code).run({ cutoff_ts: manifest.seedWindow.from });
 		const countAfterRetention = db.prepare("SELECT COUNT(*) AS cnt FROM ux_events").get().cnt;
 		const legacyRemaining = db
 			.prepare("SELECT COUNT(*) AS cnt FROM ux_events WHERE route = '/legacy'")
