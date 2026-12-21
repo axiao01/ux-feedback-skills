@@ -39,7 +39,7 @@ Every skill in this repository runs in two distinct phases.
 
 ![End-to-end UX feedback walkthrough: friction signal, Mode 2 report, approved diff, and verified post-fix delta](assets/end-to-end-walkthrough.svg)
 
-Run [examples/checkout-friction-demo/run-demo.mjs](examples/checkout-friction-demo/run-demo.mjs) with Node.js 22 or newer to execute the before-and-after SQL hotspot queries in memory via `node:sqlite`:
+Run [examples/checkout-friction-demo/run-demo.mjs](examples/checkout-friction-demo/run-demo.mjs) with Node.js 22.13+ to execute the before-and-after SQL hotspot queries on simulated checkout data in memory via `node:sqlite`:
 
 ```bash
 node examples/checkout-friction-demo/run-demo.mjs

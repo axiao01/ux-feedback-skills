@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency checkout friction walkthrough using Node 22+ built-in node:sqlite.
- * Reuses the exact ux_events DDL, Mode 2 hotspot SQL query, and delta helper logic
- * documented in shared/storage-adapters.md.
+ * Zero-dependency checkout friction walkthrough using Node 22.13+ built-in node:sqlite.
+ * Mirrors the ux_events DDL, Mode 2 hotspot SQL query, and delta helper contract
+ * from shared/storage-adapters.md using simulated checkout telemetry.
  */
 
 const ANCHOR_DATE = new Date("2026-12-20T00:00:00.000Z");
@@ -45,7 +45,7 @@ WHERE timestamp >= :from_ts
   AND type IN ('rage_click', 'dead_click', 'form_error', 'form_abandon', 'js_error', 'api_error', 'perf_slow')
 GROUP BY route, type, COALESCE(target_track_id, target_selector, field_name), device_class
 ORDER BY unique_sessions DESC, event_count DESC
-LIMIT 25;
+LIMIT :hotspot_limit;
 `;
 
 const TOTAL_SESSIONS_SQL = `
@@ -220,8 +220,12 @@ function seedWindow(insertStmt, { prefix, windowStartMs, totalSessions, rageClic
   }
 }
 
-function queryHotspots(db, fromIso, toIso) {
-  const rows = db.prepare(HOTSPOTS_SQL).all({ ":from_ts": fromIso, ":to_ts": toIso });
+function queryHotspots(db, fromIso, toIso, hotspotLimit) {
+  const rows = db.prepare(HOTSPOTS_SQL).all({
+    ":from_ts": fromIso,
+    ":to_ts": toIso,
+    ":hotspot_limit": hotspotLimit,
+  });
   return rows.map((row) => ({
     route: row.route,
     type: row.type,
@@ -279,8 +283,8 @@ async function main() {
 
     const prevTotal = queryTotalSessions(db, prevFromIso, prevToIso);
     const curTotal = queryTotalSessions(db, curFromIso, curToIso);
-    const prevHotspots = queryHotspots(db, prevFromIso, prevToIso);
-    const curHotspots = queryHotspots(db, curFromIso, curToIso);
+    const prevHotspots = queryHotspots(db, prevFromIso, prevToIso, COMPARE_HOTSPOT_LIMIT);
+    const curHotspots = queryHotspots(db, curFromIso, curToIso, COMPARE_HOTSPOT_LIMIT);
 
     const summary = computeHotspotDeltas(curHotspots, prevHotspots, curTotal, prevTotal, {
       hotspotLimit: COMPARE_HOTSPOT_LIMIT,

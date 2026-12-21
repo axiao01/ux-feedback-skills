@@ -43,7 +43,7 @@
 
   <!-- Top header -->
   <text x="600" y="43" text-anchor="middle" class="sans" font-size="12" font-weight="600" letter-spacing="2.4" fill="#94A3B8">
-    END-TO-END CHECKOUT FRICTION WALKTHROUGH
+    END-TO-END CHECKOUT FRICTION WALKTHROUGH (SIMULATED)
   </text>
 
   <!-- Step 1: Friction signal (top-left, amber) -->
@@ -59,13 +59,13 @@
       <polyline points="2 12 7 12 10 4 14 20 17 12 22 12" />
     </g>
 
-    <text x="60" y="144" class="sans" font-size="22" font-weight="700" fill="#F8FAFC">33 / 184 mobile sessions (17.9%)</text>
+    <text x="60" y="144" class="sans" font-size="22" font-weight="700" fill="#F8FAFC">33 / 184 sessions (17.9%)</text>
 
     <rect x="60" y="162" width="492" height="36" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1" />
     <text x="76" y="185" class="mono" font-size="13" font-weight="600" fill="#FCD34D">rage_click</text>
     <text x="166" y="185" class="sans" font-size="13" fill="#94A3B8">on</text>
     <text x="190" y="185" class="mono" font-size="13" font-weight="600" fill="#F8FAFC">checkout.submit</text>
-    <text x="320" y="185" class="mono" font-size="13" fill="#94A3B8">(/checkout)</text>
+    <text x="320" y="185" class="mono" font-size="13" fill="#94A3B8">(/checkout · mobile)</text>
 
     <circle cx="66" cy="226" r="3" fill="#F59E0B" />
     <text x="78" y="231" class="sans" font-size="13.5" fill="#CBD5E1">Stored in <tspan class="mono" font-size="12.5" fill="#FDE68A">ux_events</tspan> · no raw inputs or PII</text>
