@@ -14,7 +14,7 @@
       <img src="https://img.shields.io/badge/license-MIT-10B981" alt="MIT License" />
     </a>
     <img src="https://img.shields.io/badge/stacks-Next.js%20%7C%20React%20%7C%20Vue%203%20%7C%20Vuetify%203-38BDF8" alt="Supported stacks: Next.js, React, Vue 3, Vuetify 3" />
-    <img src="https://img.shields.io/badge/agents-Devin%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Factory%20Droid-6366F1" alt="Supported agents: Devin, Codex, Antigravity, Factory Droid" />
+    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Devin%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Factory%20Droid-6366F1" alt="Supported agents: Claude Code, Devin, Codex, Antigravity, Factory Droid" />
   </p>
   <p>
     <a href="#how-it-works">How it works</a> ·
@@ -60,31 +60,47 @@ Install only the skill that matches your application stack. `vuetify-ux-feedback
 
 ### Step 2. Install the skill
 
-These skills target **Devin**, **Codex**, **Antigravity**, and **Factory Droid**. No `.claude-plugin` or `.claude/skills` packaging manifests are included.
+These skills have first-class support for **Claude Code**, **Devin**, **Codex**, **Antigravity**, and **Factory Droid**. Each skill uses standard `SKILL.md` format and works with other Agent Skills-compatible editors such as Cursor and Windsurf.
 
 #### Option A: Install with `npx skills` (recommended)
 
 Install one skill into the current project:
 
 ```bash
-npx skills add axiao01/ux-feedback-skills --skill vuetify-ux-feedback -a devin -a codex -a antigravity -a droid
+npx skills add axiao01/ux-feedback-skills --skill vuetify-ux-feedback -a claude-code -a devin -a codex -a antigravity -a droid
 ```
 
 Install all four skills:
 
 ```bash
-npx skills add axiao01/ux-feedback-skills -a devin -a codex -a antigravity -a droid
+npx skills add axiao01/ux-feedback-skills -a claude-code -a devin -a codex -a antigravity -a droid
 ```
 
 Add `-g` to install globally instead of in the current project.
 
-#### Option B: Manual project install (`.agents/skills`)
+#### Option B: Claude Code plugin marketplace
 
-Devin, Codex, Antigravity, and Factory Droid discover project skills under `.agents/skills/`:
+Install all four skills as a Claude Code plugin:
+
+```bash
+claude plugin marketplace add axiao01/ux-feedback-skills
+claude plugin install ux-feedback-skills@ux-feedback-skills
+```
+
+#### Option C: Manual project install (`.agents/skills` or `.claude/skills`)
+
+Copy a single skill directory into `.agents/skills/` for Devin, Codex, Antigravity, and Factory Droid:
 
 ```bash
 mkdir -p .agents/skills
 cp -r /path/to/ux-feedback-skills/skills/vuetify-ux-feedback .agents/skills/
+```
+
+Copy into `.claude/skills/` for Claude Code:
+
+```bash
+mkdir -p .claude/skills
+cp -r /path/to/ux-feedback-skills/skills/vuetify-ux-feedback .claude/skills/
 ```
 
 Replace `vuetify-ux-feedback` with `nextjs-ux-feedback`, `react-ux-feedback`, or `vue-ux-feedback` as needed.
@@ -172,6 +188,18 @@ Each skill wires telemetry into the database your project already runs and never
 
 See [shared/storage-adapters.md](shared/storage-adapters.md) for the full adapter interface, index definitions, aggregation pipelines, and `ux-report.mjs` templates.
 
+## Pairing with static UX and accessibility skills
+
+Static UX and accessibility skills check source code before launch. They catch WCAG contrast issues, missing ARIA labels, inconsistent design tokens, and broken layout rules.
+
+This repository adds post-launch behavioral evidence. Run static checks while building components, then run Mode 1, Mode 2, and `--compare-prev` on live telemetry to fix the friction users hit in production.
+
+## Stack expansion policy
+
+This repository maintains four verified stacks: Next.js, React, Vue 3, and Vuetify 3. Keeping the set small preserves contract parity and full CI verification across every tracker and storage template.
+
+Additions are demand-driven. To propose a fifth stack, open a GitHub issue with evidence of real user demand and the framework's router, DOM, or form-validation edge cases.
+
 ## Maintaining shared contracts and running verification
 
 All four skills carry identical copies of `event-schema.md` and `storage-adapters.md` from `shared/` so each skill directory works standalone when installed by itself. Edit files in `shared/` only, then sync and check for drift:
@@ -209,6 +237,9 @@ node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-1
 │           │   └── tracker-integration.md
 │           └── scripts/
 │               └── verify-skill.mjs
+├── .claude-plugin/
+│   ├── marketplace.json
+│   └── plugin.json
 ├── .gitattributes
 ├── .github/
 │   └── workflows/
