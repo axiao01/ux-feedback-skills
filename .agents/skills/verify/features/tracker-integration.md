@@ -5,7 +5,7 @@ Each skill's tracker guide explains how to mount the collector, tag interactive 
 ## Sub-features
 
 - `tracker-framework-tokens` verifies Next.js, React, Vue 3, and Vuetify 3 required router, plugin, env var, and DOM tokens.
-- `tracker-snippets` verifies `data-track="checkout.submit"` code snippets (`tsx` for Next.js and React, `vue` SFCs for Vue 3 and Vuetify 3 including `v-form`, `v-text-field`, `v-btn`, `v-dialog`, and `data-ux-private`).
+- `tracker-snippets` verifies `data-track="checkout.submit"` code snippets, parses every `ts` block and Vue `<script setup lang="ts">` block, and executes Vuetify's extracted `VUETIFY_INTERACTIVE` and `trackEl` snippets in `node:vm`.
 - `tracker-cross-doc` verifies `/api/ux-telemetry`, `lib/ux-telemetry/store.ts`, `ux_events`, and `data-ux-private` consistency across every skill.
 - `tracker-ingest-http` probes a local `POST /api/ux-telemetry` endpoint with valid, non-JSON, oversized, over-batch, and unknown-type payloads and reads back persisted records.
 
@@ -22,7 +22,7 @@ Preconditions:
 - `node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-tracker` exited `0`.
 - `node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-tracker` exited `0` with `"ok": true`.
 
-- **Validate tracker docs and probe `/api/ux-telemetry`.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive tracker-integration --run-id verify-tracker`. Exit code is `0`, stdout prints `"ok": true`, and all 8 checks pass.
+- **Validate tracker docs and probe `/api/ux-telemetry`.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive tracker-integration --run-id verify-tracker`. Exit code is `0`, stdout prints `"ok": true`, and all 10 checks pass.
 - **Inspect persisted ingest proof.** Read `<artifactsDir>/tracker-integration.json` and `<artifactsDir>/tracker-integration.log`. The JSON output confirms valid batch HTTP `202` with `accepted: 2`, persisted records have `route: "/checkout"` and redacted email, unknown types dropped, non-JSON `400`, >64 KB `413`, and 51-event batch `400`.
 - **Clean up staging.** Run `node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-tracker`. Stdout reports `"stagingRemoved": true` and lists `tracker-integration.json` and `tracker-integration.log` under `survivingArtifacts`.
 

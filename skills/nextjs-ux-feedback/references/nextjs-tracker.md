@@ -24,10 +24,10 @@ Keep the client tracker lightweight (<200 lines, zero third-party runtime depend
 Attach a single delegated `click` listener on `document` (capture phase or bubble phase, passive):
 - Resolve target metadata:
   1. Look for closest `[data-track]`, then `[data-testid]`.
-  2. Otherwise build a short structural selector (up to 3 ancestor levels: `tag#id` or `tag[role]` — avoid brittle utility-class lists like Tailwind classes).
+  2. Otherwise build a short structural selector (up to 3 ancestor levels: `tag#id` or `tag[role]`, avoiding brittle utility-class lists like Tailwind classes).
   3. Skip capturing `label` if the element or any ancestor has `data-ux-private` or is an input/editable field.
 - **Rage click (`rage_click`):** Keep a ring buffer of the last 5 click timestamps + coordinates. If **≥3 clicks occur within 800ms** inside a **30px radius**, emit a `rage_click` event (and debounce per target for 2s so one burst emits one signal).
-- **Dead click (`dead_click`):** If a click lands on an element with no interactive ancestor (`a, button, input, select, textarea, summary, label, [role="button"], [role="link"], [role="tab"], [tabindex]`) and does not trigger a route change or DOM mutation (checked briefly via a short `MutationObserver` window of ~400ms), emit `dead_click`. Ignore clicks on plain body whitespace/paragraphs if noisy — focus on elements styled with `cursor: pointer`, icons, cards, or headings.
+- **Dead click (`dead_click`):** If a click lands on an element with no interactive ancestor (`a, button, input, select, textarea, summary, label, [role="button"], [role="link"], [role="tab"], [tabindex]`) and does not trigger a route change or DOM mutation (checked briefly via a short `MutationObserver` window of ~400ms), emit `dead_click`. Ignore clicks on plain body whitespace/paragraphs if noisy, and focus on elements styled with `cursor: pointer`, icons, cards, or headings.
 
 ### 3. Form Friction (`form_error`, `form_abandon`)
 - Listen for `invalid` events on forms (capture phase) and emit `form_error` with `meta: { formTrackId, fieldName, reason }` (never field values).
@@ -43,7 +43,7 @@ Attach a single delegated `click` listener on `document` (capture phase or bubbl
 - Flush every **5 seconds**, when queue reaches **15 events**, or on `visibilitychange` (`hidden`) / `pagehide`.
 - Use `navigator.sendBeacon("/api/ux-telemetry", blob)` on unload/hide, and `fetch("/api/ux-telemetry", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })` otherwise.
 - Swallow network errors silently in the client tracker so telemetry failures never break the app UI.
-- Support optional client-side sampling via `NEXT_PUBLIC_UX_TELEMETRY_SAMPLE_RATE` (default `1.0` for low/medium traffic apps; lower e.g. `0.2` for high-traffic apps).
+- Skip initialization unless `NEXT_PUBLIC_UX_TELEMETRY_ENABLED === "true"`, and support optional client-side sampling via `NEXT_PUBLIC_UX_TELEMETRY_SAMPLE_RATE` (default `1.0` for low/medium traffic apps; lower e.g. `0.2` for high-traffic apps).
 
 ## Tagging Key UI Elements (`data-track`)
 

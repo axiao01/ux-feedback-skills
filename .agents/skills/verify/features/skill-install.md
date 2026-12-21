@@ -6,9 +6,10 @@ Installing any skill from `ux-feedback-skills` places a self-contained directory
 
 - `install-frontmatter` verifies `name`, `description`, and `compatibility` metadata without `disable-model-invocation` on all four skills.
 - `install-size` keeps every `SKILL.md` at or below 24,000 bytes.
-- `install-links` resolves every relative markdown link inside all four staged skill directories.
+- `install-internal` confirms `.agents/skills/verify/SKILL.md` sets `metadata.internal: true` so `npx skills add` hides it from external user installs.
+- `install-links` resolves every relative markdown link across the repo (`README.md`, `shared/`, `.agents/skills/verify/`, and all four staged skill directories).
 - `install-no-claude` confirms zero `.claude`, `.claude-plugin`, or `.claude/skills` manifests in the repo or staged copies.
-- `install-readme` confirms `README.md` lists all four skills and `.agents/skills` install instructions, and every expected file exists on disk.
+- `install-readme` confirms `README.md` lists all four skills and `.agents/skills` install instructions, and dynamically verifies every path in the `Repository layout` tree exists on disk.
 
 ## How to get to it (user POV)
 
@@ -23,7 +24,7 @@ Preconditions:
 - `node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id verify-install` exited `0`.
 - `node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id verify-install` exited `0` with `"ok": true`.
 
-- **Validate all four staged skills.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive skill-install --run-id verify-install`. Exit code is `0`, stdout prints `"ok": true`, and all 6 checks pass (`all_frontmatter_valid`, `all_skills_under_24kb`, `all_relative_links_resolve`, `no_claude_packaging_manifests`, `readme_lists_all_skills_and_install`, `all_expected_skill_files_exist`).
+- **Validate all four staged skills.** Run `node .agents/skills/verify/scripts/verify-skill.mjs drive skill-install --run-id verify-install`. Exit code is `0`, stdout prints `"ok": true`, and all 7 checks pass (`all_frontmatter_valid`, `verify_skill_marked_internal`, `all_skills_under_24kb`, `all_relative_links_resolve`, `no_claude_packaging_manifests`, `readme_lists_all_skills_and_install`, `readme_tree_paths_exist`).
 - **Inspect proof artifacts.** Read `<artifactsDir>/skill-install.json` and `<artifactsDir>/skill-install.log`. The JSON output lists byte sizes for all four `SKILL.md` files (each `<= 24000`) and `brokenLinks: []`.
 - **Clean up staging.** Run `node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id verify-install`. Stdout reports `"stagingRemoved": true` and lists `skill-install.json` and `skill-install.log` under `survivingArtifacts`.
 

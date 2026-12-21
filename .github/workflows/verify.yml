@@ -1,0 +1,32 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check shared contract sync
+        run: node scripts/sync-shared.mjs --check
+
+      - name: Launch verification staging
+        run: node .agents/skills/verify/scripts/verify-skill.mjs launch --run-id "ci-${{ github.run_id }}"
+
+      - name: Run doctor checks
+        run: node .agents/skills/verify/scripts/verify-skill.mjs doctor --run-id "ci-${{ github.run_id }}"
+
+      - name: Drive all verification features
+        run: node .agents/skills/verify/scripts/verify-skill.mjs drive all --run-id "ci-${{ github.run_id }}"
+
+      - name: Clean up verification staging
+        if: always()
+        run: node .agents/skills/verify/scripts/verify-skill.mjs cleanup --run-id "ci-${{ github.run_id }}"

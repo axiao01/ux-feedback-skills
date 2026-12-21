@@ -185,6 +185,15 @@ function buildSeedEvents(nowMs) {
 			route: "/checkout",
 			target: { trackId: "checkout.submit", tag: "button", label: "Complete Purchase" },
 		});
+		if (i <= 4) {
+			add(baseOffset + 11500, {
+				sessionId,
+				type: "page_view",
+				route: "/cart",
+				prevRoute: "/checkout",
+				durationMs: 2100,
+			});
+		}
 		if (i <= 3) {
 			add(baseOffset + 9000, {
 				sessionId,
@@ -472,6 +481,7 @@ function parseFrontmatter(markdown) {
 	const lines = match[1].split(/\r?\n/);
 	const data = {};
 	let activeKey = null;
+	let activeMode = null;
 	for (const line of lines) {
 		const keyMatch = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
 		if (keyMatch && !line.startsWith(" ")) {
@@ -479,17 +489,45 @@ function parseFrontmatter(markdown) {
 			if (rawVal === ">-" || rawVal === ">" || rawVal === "|-" || rawVal === "|") {
 				data[key] = "";
 				activeKey = key;
+				activeMode = "scalar";
+			} else if (rawVal === "") {
+				data[key] = {};
+				activeKey = key;
+				activeMode = "map";
 			} else {
 				data[key] = rawVal.replace(/^["']|["']$/g, "").trim();
 				activeKey = null;
+				activeMode = null;
 			}
 		} else if (activeKey && /^\s+/.test(line)) {
-			data[activeKey] = data[activeKey]
-				? `${data[activeKey]} ${line.trim()}`
-				: line.trim();
+			if (activeMode === "map") {
+				const nested = line.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+				if (nested) {
+					data[activeKey][nested[1]] = nested[2].replace(/^["']|["']$/g, "").trim();
+				}
+			} else {
+				data[activeKey] = data[activeKey]
+					? `${data[activeKey]} ${line.trim()}`
+					: line.trim();
+			}
 		}
 	}
 	return data;
+}
+
+function parseReadmeTreePaths(treeText) {
+	const paths = [];
+	const stack = [];
+	for (const line of treeText.split(/\r?\n/)) {
+		const match = line.match(/^([│ ]*)(?:├── |└── )(.+)$/);
+		if (!match) continue;
+		const depth = Math.floor(match[1].length / 4);
+		const entry = match[2].trim().replace(/\/$/, "");
+		stack[depth] = entry;
+		stack.length = depth + 1;
+		paths.push(stack.join("/"));
+	}
+	return paths;
 }
 
 function extractFencedBlocks(markdown) {
@@ -681,6 +719,7 @@ function matchesFilter(doc, filter) {
 				const cmpTarget = target instanceof Date ? target.getTime() : target;
 				if (op === "$gte" && !(cmpVal >= cmpTarget)) return false;
 				if (op === "$lte" && !(cmpVal <= cmpTarget)) return false;
+				if (op === "$ne" && (val === target || (target === null && val === undefined))) return false;
 				if (op === "$in" && !target.includes(val)) return false;
 			}
 		} else if (val !== cond) {
@@ -894,14 +933,45 @@ async function driveSkillInstall(manifest) {
 	}
 
 	check("all_frontmatter_valid", frontmatterIssues.length === 0, frontmatterIssues, []);
+	const verifyFm = parseFrontmatter(
+		fs.readFileSync(path.join(REPO_ROOT, ".agents", "skills", "verify", "SKILL.md"), "utf8"),
+	);
+	check(
+		"verify_skill_marked_internal",
+		verifyFm?.metadata?.internal === "true",
+		verifyFm?.metadata || null,
+		{ internal: "true" },
+	);
 	const oversized = Object.entries(sizeReport)
 		.filter(([, bytes]) => bytes > 24000)
 		.map(([name, bytes]) => ({ name, bytes }));
 	check("all_skills_under_24kb", oversized.length === 0, sizeReport, "Every SKILL.md <= 24000 bytes");
+
+	// Check relative links across all repo markdown files (verify skill, shared docs, README) as well as staged skills.
+	const extraMdFiles = [
+		path.join(REPO_ROOT, "README.md"),
+		...listFilesRecursive(path.join(REPO_ROOT, "shared")).filter((f) => f.endsWith(".md")),
+		...listFilesRecursive(path.join(REPO_ROOT, ".agents", "skills", "verify")).filter((f) =>
+			f.endsWith(".md"),
+		),
+	];
+	for (const mdFile of extraMdFiles) {
+		const text = fs.readFileSync(mdFile, "utf8");
+		for (const target of extractRelativeLinks(text)) {
+			totalLinks += 1;
+			const resolved = path.resolve(path.dirname(mdFile), target);
+			if (!fs.existsSync(resolved)) {
+				brokenLinks.push({
+					from: path.relative(REPO_ROOT, mdFile).replaceAll("\\", "/"),
+					target,
+				});
+			}
+		}
+	}
 	check("all_relative_links_resolve", brokenLinks.length === 0 && totalLinks >= 8, {
 		totalLinks,
 		brokenLinks,
-	}, "Zero broken relative links across all 4 skills");
+	}, "Zero broken relative links across repo and all 4 staged skills");
 
 	const claudePaths = [".claude", ".claude-plugin", path.join(".claude", "skills")];
 	const foundClaudePaths = [];
@@ -917,20 +987,18 @@ async function driveSkillInstall(manifest) {
 
 	const readmeText = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
 	const missingFromReadme = TARGET_SKILLS.map((s) => s.name).filter((name) => !readmeText.includes(name));
-	const missingOnDisk = [];
-	for (const skill of TARGET_SKILLS) {
-		const expectedPaths = [
-			`skills/${skill.name}/SKILL.md`,
-			`skills/${skill.name}/references/event-schema.md`,
-			`skills/${skill.name}/references/storage-adapters.md`,
-			`skills/${skill.name}/references/${skill.trackerFile}`,
-		];
-		for (const rel of expectedPaths) {
-			if (!fs.existsSync(path.join(REPO_ROOT, rel))) missingOnDisk.push(rel);
-		}
-	}
+	const treeBlock = extractFencedBlocks(readmeText).find((b) => b.lang === "text");
+	const readmeTreePaths = treeBlock ? parseReadmeTreePaths(treeBlock.code) : [];
+	const missingTreePaths = readmeTreePaths.filter(
+		(rel) => !fs.existsSync(path.join(REPO_ROOT, rel)),
+	);
 	check("readme_lists_all_skills_and_install", missingFromReadme.length === 0 && readmeText.includes(".agents/skills"), missingFromReadme, []);
-	check("all_expected_skill_files_exist", missingOnDisk.length === 0, missingOnDisk, []);
+	check(
+		"readme_tree_paths_exist",
+		readmeTreePaths.length > 0 && missingTreePaths.length === 0,
+		{ checkedCount: readmeTreePaths.length, missingTreePaths },
+		"Every path in README.md Repository layout tree exists on disk",
+	);
 
 	return writeEvidence(
 		manifest,
@@ -1176,6 +1244,10 @@ async function driveTrackerIntegration(manifest) {
 	const missingFrameworkTokens = [];
 	const snippetIssues = [];
 	const crossDocMismatches = [];
+	const trackerTsErrors = [];
+	let trackerTsCount = 0;
+	let vuetifySelectorEval = null;
+	let vuetifyTrackElResolved = null;
 
 	for (const skill of TARGET_SKILLS) {
 		const skillDir = manifest.installedSkillDirs[skill.name];
@@ -1191,7 +1263,52 @@ async function driveTrackerIntegration(manifest) {
 			}
 		}
 
-		const blocks = extractFencedBlocks(trackerMd).filter((b) => b.lang === req.lang);
+		const allTrackerBlocks = extractFencedBlocks(trackerMd);
+		for (let i = 0; i < allTrackerBlocks.length; i += 1) {
+			const block = allTrackerBlocks[i];
+			if (block.lang === "ts") {
+				trackerTsCount += 1;
+				try {
+					const stripped = stripTsSafe(block.code);
+					if (skill.name === "vuetify-ux-feedback" && block.code.includes("VUETIFY_INTERACTIVE")) {
+						vuetifySelectorEval = vm.runInNewContext(`${stripped}\nVUETIFY_INTERACTIVE;`, {});
+					}
+					if (skill.name === "vuetify-ux-feedback" && block.code.includes("const trackEl")) {
+						const matchedNode = { dataset: { track: "checkout.postal-code" } };
+						const mockTarget = {
+							closest(sel) {
+								if (sel === ".v-input") {
+									return { querySelector: (q) => (q === "[data-track]" ? matchedNode : null) };
+								}
+								return null;
+							},
+						};
+						vuetifyTrackElResolved = vm.runInNewContext(`${stripped}\ntrackEl;`, {
+							target: mockTarget,
+						});
+					}
+				} catch (err) {
+					trackerTsErrors.push({ skill: skill.name, lang: "ts", block: i, message: err.message });
+				}
+			} else if (block.lang === "vue") {
+				const scriptMatch = block.code.match(/<script\s+setup\s+lang="ts">([\s\S]*?)<\/script>/);
+				if (scriptMatch) {
+					trackerTsCount += 1;
+					try {
+						stripTsSafe(scriptMatch[1]);
+					} catch (err) {
+						trackerTsErrors.push({
+							skill: skill.name,
+							lang: "vue-script-setup",
+							block: i,
+							message: err.message,
+						});
+					}
+				}
+			}
+		}
+
+		const blocks = allTrackerBlocks.filter((b) => b.lang === req.lang);
 		const joined = blocks.map((b) => b.code).join("\n");
 		if (blocks.length === 0 || !/data-track="checkout\.submit"/.test(joined)) {
 			snippetIssues.push(`${skill.name}: missing ${req.lang} data-track="checkout.submit" snippet`);
@@ -1217,8 +1334,26 @@ async function driveTrackerIntegration(manifest) {
 		}
 	}
 
+	const requiredSelectors = [".v-btn", ".v-list-item--link", ".v-field", ".v-tab", ".v-selection-control"];
+	const vuetifySelectorsOk =
+		typeof vuetifySelectorEval === "string" &&
+		requiredSelectors.every((s) => vuetifySelectorEval.includes(s));
+	const vuetifyFallthroughOk = vuetifyTrackElResolved?.dataset?.track === "checkout.postal-code";
+
 	check("framework_tracker_tokens_present", missingFrameworkTokens.length === 0, missingFrameworkTokens, []);
 	check("framework_code_snippets_valid", snippetIssues.length === 0, snippetIssues, []);
+	check(
+		"tracker_ts_and_vue_scripts_valid",
+		trackerTsCount >= 4 && trackerTsErrors.length === 0,
+		{ trackerTsCount, trackerTsErrors },
+		">= 4 valid TS / Vue script-setup blocks",
+	);
+	check(
+		"vuetify_selector_and_fallthrough_exec",
+		vuetifySelectorsOk && vuetifyFallthroughOk,
+		{ vuetifySelectorsOk, vuetifyFallthroughOk },
+		"VUETIFY_INTERACTIVE contains core classes and trackEl resolves .v-input fallback",
+	);
 	check("cross_doc_identifiers_consistent", crossDocMismatches.length === 0, crossDocMismatches, []);
 
 	// Probe disposable local POST /api/ux-telemetry server using limits extracted from shared/event-schema.md.
@@ -1391,7 +1526,24 @@ async function driveStorageAnalytics(manifest) {
 		{ tsBlockCount: tsBlocks.length, tsErrors },
 		">= 2 valid TypeScript blocks",
 	);
-	check("storage_adapters_js_pipelines_found", jsBlocks.length === 3, jsBlocks.length, 3);
+	check("storage_adapters_js_pipelines_found", jsBlocks.length === 4, jsBlocks.length, 4);
+
+	const frictionSets = jsBlocks
+		.filter((b) => /type:\s*\{\s*\$in:\s*\[/.test(b.code))
+		.map((b) => {
+			const m = b.code.match(/type:\s*\{\s*\$in:\s*\[([^\]]+)\]/);
+			return [...m[1].matchAll(/"([a-z0-9_]+)"/g)].map((t) => t[1]).sort();
+		});
+	const parityOk =
+		frictionSets.length === 2 &&
+		frictionSets[0].includes("perf_slow") &&
+		JSON.stringify(frictionSets[0]) === JSON.stringify(frictionSets[1]);
+	check(
+		"pipeline_friction_types_parity",
+		parityOk,
+		frictionSets,
+		"Pipelines 1 and 3 filter identical friction event sets including perf_slow",
+	);
 
 	const indexBlock = tsBlocks.find((b) => b.code.includes("createIndex"));
 	const createdIndexes = [];
@@ -1464,6 +1616,7 @@ async function driveStorageAnalytics(manifest) {
 		{},
 	);
 	const { frictionSessionIds, timelines } = await timelineRunner(dbExec, from, to, "/checkout");
+	const loops = vm.runInNewContext(jsBlocks[3].code, { db: dbExec, from, to });
 
 	const afterHash = hashValue(docs);
 	const afterFileRaw = fs.readFileSync(manifest.seedEventsPath, "utf8");
@@ -1513,6 +1666,18 @@ async function driveStorageAnalytics(manifest) {
 			chronological,
 		},
 		"8 timelines returned, sess-long truncated to 40 steps, chronological",
+	);
+	const checkoutToCart = loops.find((l) => l.from === "/checkout" && l.to === "/cart");
+	const cartToCheckout = loops.find((l) => l.from === "/cart" && l.to === "/checkout");
+	check(
+		"back_navigation_loops_computed_and_bounded",
+		Array.isArray(loops) &&
+			loops.length <= 25 &&
+			cartToCheckout?.uniqueSessions === 10 &&
+			checkoutToCart?.uniqueSessions === 4 &&
+			!loops.some((l) => l.from === "/legacy" || l.to === "/legacy"),
+		loops,
+		"/cart -> /checkout (10 sessions), /checkout -> /cart (4 sessions), no /legacy",
 	);
 	check(
 		"mode2_queries_read_only",

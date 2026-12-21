@@ -6,6 +6,8 @@ description: >-
   framework tracker contracts, probing a local /api/ux-telemetry endpoint, and
   executing the extracted MongoDB aggregation pipelines. Use before committing
   changes to shared/, scripts/sync-shared.mjs, skills/, or README.md.
+metadata:
+  internal: true
 ---
 
 # Verify ux-feedback-skills
@@ -51,10 +53,10 @@ node .agents/skills/verify/scripts/verify-skill.mjs drive storage-analytics --ru
 ```
 
 - `shared-sync` runs `scripts/sync-shared.mjs --check` and compares all eight `references/{event-schema,storage-adapters}.md` files against `shared/` in both the workspace and staging.
-- `skill-install` validates frontmatter, 24,000-byte size limits, relative links, README layout coverage, and absence of `.claude` manifests across all four staged skills.
+- `skill-install` validates frontmatter, 24,000-byte size limits, `metadata.internal: true` on `.agents/skills/verify/SKILL.md`, every relative Markdown link across the repository, README layout tree entries on disk, and absence of `.claude` manifests across all four skills.
 - `event-contract` parses TypeScript blocks in `shared/event-schema.md` and all four staged copies, checks `UxEventType` alignment and all nine core events across every skill and tracker doc, and validates extracted sanitization caps and PII redaction rules.
-- `tracker-integration` checks framework-specific tokens and code snippets across all four tracker guides, validates shared identifiers, and probes a short-lived local `POST /api/ux-telemetry` server on `127.0.0.1:0` inside the same command.
-- `storage-analytics` validates TypeScript blocks in `shared/storage-adapters.md`, executes the extracted `createIndex` block and all three extracted MongoDB aggregation pipelines in `node:vm`, checks `uniqueSessions` ranking and `8`-session / `40`-step caps, confirms zero mutations, and validates Mode 2 report templates in all four `SKILL.md` files.
+- `tracker-integration` checks framework-specific tokens, parses every `ts` block and Vue `<script setup lang="ts">` block across all four tracker guides, executes Vuetify's extracted selector and `trackEl` fallthrough snippets in `node:vm`, validates shared identifiers, and probes a short-lived local `POST /api/ux-telemetry` fixture on `127.0.0.1:0` inside the same command.
+- `storage-analytics` validates TypeScript blocks in `shared/storage-adapters.md`, checks Pipeline 1 and Pipeline 3 friction type parity, executes the extracted `createIndex` block and all four extracted MongoDB aggregation pipelines in `node:vm`, checks `uniqueSessions` ranking, back-navigation loops, and `8`-session / `40`-step caps, confirms zero mutations, and validates Mode 2 report templates in all four `SKILL.md` files.
 
 See [features/README.md](./features/README.md) for preconditions, commands, expected results, and traps.
 
@@ -65,6 +67,7 @@ Each `drive <feature>` writes `<artifactsDir>/<feature>.json` and `<artifactsDir
 Proof standards:
 
 - Drive the staged copies installed by `launch`, not ad-hoc copies.
+- The local `POST /api/ux-telemetry` server probe validates the documented ingest contract fixture (not runtime application code shipped in this repo). TypeScript blocks, Vue `<script setup lang="ts">` blocks, Vuetify selector snippets, and MongoDB pipelines are extracted and parsed or executed directly from the repo docs.
 - Verify persisted HTTP ingest records by reading `<staging>/ingested-events.json` after the probe response.
 - Verify read-only Mode 2 queries by comparing dataset hashes before and after executing the extracted pipelines.
 - Offline checks prove manual `.agents/skills/` installation and documented contracts. Networked `npx skills add`, live browser DOM telemetry (including Vuetify teleported overlays and `:rules` forms), and real MongoDB or SQL execution stay unverified until run against a live target stack.
@@ -82,4 +85,4 @@ Cleanup deletes only `<tmpdir>/ux-feedback-skills-verify-<run-id>`, refuses path
 | Script | Purpose | Invocation |
 | --- | --- | --- |
 | [verify-skill.mjs](./scripts/verify-skill.mjs) | Launches isolated staging for all four skills, runs doctor checks, drives mapped features, writes evidence, and cleans up staging. | `node .agents/skills/verify/scripts/verify-skill.mjs <launch\|doctor\|drive <feature\|all>\|cleanup> [--run-id <id>] [--artifacts <dir>]` |
-| [sync-shared.mjs](../../../../scripts/sync-shared.mjs) | Copies `shared/` contracts into all four skills or checks for drift with `--check`. | `node scripts/sync-shared.mjs [--check]` |
+| [sync-shared.mjs](../../../scripts/sync-shared.mjs) | Copies `shared/` contracts into all four skills or checks for drift with `--check`. | `node scripts/sync-shared.mjs [--check]` |

@@ -96,7 +96,7 @@ db.ux_events.aggregate([
 ]);
 ```
 
-#### 2. Route Traffic, Dwell Time & Back-Navigation Loops
+#### 2. Route Traffic & Dwell Time
 
 ```js
 db.ux_events.aggregate([
@@ -136,7 +136,7 @@ First find up to 8 `sessionId`s that hit a hotspot route/type, then fetch their 
 const frictionSessionIds = await db.ux_events.distinct("sessionId", {
   timestamp: { $gte: from, $lte: to },
   route: targetRoute,
-  type: { $in: ["rage_click", "dead_click", "form_error", "form_abandon", "js_error", "api_error"] }
+  type: { $in: ["rage_click", "dead_click", "form_error", "form_abandon", "js_error", "api_error", "perf_slow"] }
 });
 
 const timelines = await db.ux_events.aggregate([
@@ -161,6 +161,38 @@ const timelines = await db.ux_events.aggregate([
 ]).toArray();
 ```
 
+#### 4. Back-Navigation Loops
+
+```js
+db.ux_events.aggregate([
+  {
+    $match: {
+      timestamp: { $gte: from, $lte: to },
+      type: "page_view",
+      prevRoute: { $ne: null }
+    }
+  },
+  {
+    $group: {
+      _id: { from: "$prevRoute", to: "$route" },
+      transitions: { $sum: 1 },
+      sessions: { $addToSet: "$sessionId" }
+    }
+  },
+  {
+    $project: {
+      _id: 0,
+      from: "$_id.from",
+      to: "$_id.to",
+      transitions: 1,
+      uniqueSessions: { $size: "$sessions" }
+    }
+  },
+  { $sort: { uniqueSessions: -1, transitions: -1 } },
+  { $limit: 25 }
+]);
+```
+
 ---
 
 ## Other Databases (Postgres, Prisma, Drizzle, SQLite, Custom)
@@ -169,7 +201,7 @@ When the project uses a non-MongoDB store, follow the same contract:
 - **Table schema:** `ux_events(event_id PRIMARY KEY, session_id, timestamp, type, route, prev_route, target_track_id, target_selector, device_class, duration_ms, meta_json)`.
 - **Indexes:** `(type, route, timestamp DESC)` and `(session_id, timestamp ASC)`.
 - **Retention:** Schedule a periodic `DELETE FROM ux_events WHERE timestamp < NOW() - INTERVAL '60 days'` (or partition by month).
-- **Analysis queries:** Mirror the 3 MongoDB aggregations above using `GROUP BY route, type, COALESCE(target_track_id, target_selector), device_class` and `COUNT(DISTINCT session_id)` with `LIMIT 25`.
+- **Analysis queries:** Mirror the 4 MongoDB aggregations above using `GROUP BY route, type, COALESCE(target_track_id, target_selector), device_class` and `COUNT(DISTINCT session_id)` with `LIMIT 25`.
 
 ## Local Read-Only Analysis Script (Recommended)
 

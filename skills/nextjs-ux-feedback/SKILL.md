@@ -17,8 +17,8 @@ compatibility: >-
 
 Use this skill in two distinct phases:
 
-- **Mode 1 — Instrument:** Write a lightweight, privacy-safe user activity tracker and ingestion endpoint directly into a Next.js app, wired into whatever database the app uses.
-- **Mode 2 — Analyze & Suggest:** Query aggregated behavioral and friction summaries from that database, map hotspots back to the Next.js codebase, and propose prioritized UI/UX improvements for human review before editing UI code.
+- **Mode 1, Instrument.** Write a lightweight, privacy-safe user activity tracker and ingestion endpoint directly into a Next.js app, wired into whatever database the app uses.
+- **Mode 2, Analyze and suggest.** Query aggregated behavioral and friction summaries from that database, map hotspots back to the Next.js codebase, and propose prioritized UI/UX improvements for human review before editing UI code.
 
 Choose the mode that matches the user's request. If the app has no telemetry yet, start with Mode 1.
 
@@ -52,8 +52,8 @@ Read [references/nextjs-tracker.md](./references/nextjs-tracker.md) and implemen
 
 ### 4. Wire the Storage Adapter (Database-Agnostic)
 Read [references/storage-adapters.md](./references/storage-adapters.md) and implement the storage adapter matching the project's database:
-- Keep ingestion and querying behind a thin module (`lib/ux-telemetry/store.ts`) exposing `saveUxEvents(events)` and `queryUxSummary(options)`.
-- For **MongoDB** (`mongodb` or `mongoose`), store documents in a dedicated `ux_events` collection with a **TTL index** on `timestamp` (default 30–90 days) and compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`.
+- Keep ingestion and querying behind a thin module (`lib/ux-telemetry/store.ts`) exposing `saveEvents(events)`, `getFrictionHotspots`, `getRouteMetrics`, and `getSampleFrictionSessions`.
+- For **MongoDB** (`mongodb` or `mongoose`), store documents in a dedicated `ux_events` collection with a **TTL index** on `timestamp` (default 30 to 90 days) and compound indexes on `{ type: 1, route: 1, timestamp: -1 }` and `{ sessionId: 1, timestamp: 1 }`.
 - For SQL/ORM stacks (Prisma, Drizzle, Postgres, etc.), add an indexed `ux_events` table and a retention/cleanup mechanism.
 
 ### 5. Verify Instrumentation
@@ -66,7 +66,7 @@ Before finishing Mode 1:
 
 ## Mode 2: Analyze Live Telemetry & Suggest UX Improvements
 
-### 1. Query Aggregated Summaries — Never Dump Raw Collections
+### 1. Query Aggregated Summaries Without Dumping Raw Collections
 Read [references/storage-adapters.md](./references/storage-adapters.md) and query the telemetry store using bounded, read-only aggregations (e.g., MongoDB aggregation pipelines or SQL `GROUP BY` queries) over an explicit time window (default: last 7 or 14 days).
 
 Collect these 5 views:
@@ -74,7 +74,7 @@ Collect these 5 views:
 2. **Route engagement & exits:** Visits, median/p95 dwell time, exit rate, and immediate back-navigation loops (`route -> prevRoute -> route`).
 3. **Form friction:** Fields/forms with the highest `form_error` and `form_abandon` rates.
 4. **Reliability & speed:** Top `js_error`, `api_error`, and `perf_slow` routes/actions.
-5. **Representative timelines:** 5–10 anonymized, bounded session timelines from the highest-friction routes to understand *sequence* (what the user tried before giving up).
+5. **Representative timelines:** 5 to 10 anonymized, bounded session timelines from the highest-friction routes to understand *sequence* (what the user tried before giving up).
 
 If sample sizes are very small (e.g., <20 sessions), explicitly call out low statistical confidence in your report.
 
@@ -94,7 +94,7 @@ Output a concise, decision-ready report structured as:
 
 ### Top Findings & Suggestions
 
-1. **[High] <Short problem title> — `<route>`**
+1. **[High] <Short problem title> - `<route>`**
    - **Evidence:** <X> of <Y> sessions (<Z>%) triggered `<event type>` on `<data-track / selector>` (mostly `<mobile|desktop>`).
    - **Code location:** `<path/to/Component.tsx>`
    - **Likely root cause:** <Concrete diagnosis grounded in the component code.>
@@ -116,5 +116,5 @@ Once the user selects items to implement:
 
 - **Privacy first:** Never log form values, credentials, auth tokens, emails, phone numbers, or sensitive text.
 - **Bounded queries only:** Always filter by `timestamp` range and `$limit` / `LIMIT` results when reading from the database.
-- **Read-only during analysis:** Mode 2 database access must only run read/aggregation queries — never mutate or delete production user data.
+- **Read-only during analysis:** Mode 2 database access must only run read/aggregation queries and never mutate or delete production user data.
 - **Human-in-the-loop by default:** Present code-backed UX suggestions first and wait for user selection before modifying UI components.

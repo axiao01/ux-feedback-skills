@@ -72,6 +72,10 @@ node scripts/sync-shared.mjs --check
 
 ```text
 .
+├── .gitattributes
+├── .github/
+│   └── workflows/
+│       └── verify.yml
 ├── LICENSE
 ├── README.md
 ├── scripts/
