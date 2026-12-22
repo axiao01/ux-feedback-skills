@@ -8,9 +8,9 @@ description: >-
   setting up user activity tracking in a Next.js app or analyzing recorded
   telemetry to improve user experience.
 compatibility: >-
-  Targeted at Devin, Codex, Antigravity, and Factory Droid for Next.js (App
-  Router or Pages Router) projects. Database-agnostic (MongoDB, Postgres,
-  Prisma, Drizzle, or custom stores).
+  Targeted at Claude Code, Devin, Codex, Antigravity, and Factory Droid for
+  Next.js (App Router or Pages Router) projects. Database-agnostic (MongoDB,
+  Postgres, Prisma, Drizzle, or custom stores).
 ---
 
 # Next.js UX Feedback Loop

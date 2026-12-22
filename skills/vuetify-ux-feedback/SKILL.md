@@ -8,9 +8,9 @@ description: >-
   validation, and Vuetify selectors, then analyze live usage data and suggest
   code-backed UI/UX improvements. Use when working on a Vue 3 + Vuetify 3 app.
 compatibility: >-
-  Targeted at Devin, Codex, Antigravity, and Factory Droid for Vue 3 + Vuetify 3
-  (Vite SPA or Nuxt 3) projects. Database-agnostic (MongoDB, Postgres, Prisma,
-  Drizzle, or custom stores).
+  Targeted at Claude Code, Devin, Codex, Antigravity, and Factory Droid for
+  Vue 3 + Vuetify 3 (Vite SPA or Nuxt 3) projects. Database-agnostic (MongoDB,
+  Postgres, Prisma, Drizzle, or custom stores).
 ---
 
 # Vuetify 3 UX feedback loop

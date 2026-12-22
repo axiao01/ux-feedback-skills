@@ -1,0 +1,17 @@
+{
+  "name": "ux-feedback-skills",
+  "owner": {
+    "name": "axiao01",
+    "url": "https://github.com/axiao01"
+  },
+  "metadata": {
+    "description": "Closed-loop, privacy-safe UX telemetry and UI/UX improvement skills for Next.js, React, Vue 3, and Vuetify 3."
+  },
+  "plugins": [
+    {
+      "name": "ux-feedback-skills",
+      "source": "./",
+      "description": "Four privacy-safe UX telemetry and Mode 2 feedback skills for Next.js, React, Vue 3, and Vuetify 3 using your own database."
+    }
+  ]
+}

@@ -8,9 +8,9 @@ description: >-
   code-backed UI/UX improvements. Use when setting up telemetry in a React SPA
   or analyzing recorded telemetry to improve user experience.
 compatibility: >-
-  Targeted at Devin, Codex, Antigravity, and Factory Droid for React SPA
-  projects with an external backend API. Database-agnostic (MongoDB, Postgres,
-  Prisma, Drizzle, or custom stores).
+  Targeted at Claude Code, Devin, Codex, Antigravity, and Factory Droid for
+  React SPA projects with an external backend API. Database-agnostic (MongoDB,
+  Postgres, Prisma, Drizzle, or custom stores).
 ---
 
 # React UX feedback loop

@@ -36,7 +36,7 @@ Each feature file starts with an H1 title and one paragraph describing user-visi
 ## Features
 
 - [Shared contract sync](./shared-sync.md) verifies all eight skill reference copies match `shared/` byte-for-byte in workspace and staging.
-- [Skill install and discovery](./skill-install.md) verifies frontmatter, size limits, relative links, README coverage, and absence of Claude manifests across all four skills.
+- [Skill install and discovery](./skill-install.md) verifies frontmatter, size limits, relative links, README coverage, and valid Claude Code plugin manifests.
 - [Event schema and privacy contract](./event-contract.md) verifies TypeScript syntax across `shared/` and all four skills, `UxEventType` alignment, extracted validation caps, and PII redaction.
 - [Framework trackers and ingest endpoint](./tracker-integration.md) verifies Next.js, React, Vue 3, and Vuetify 3 tracker contracts, code snippets, cross-doc identifiers, and a local `POST /api/ux-telemetry` probe.
 - [Storage adapter and Mode 2 analytics](./storage-analytics.md) verifies extracted adapter types, MongoDB indexes, read-only execution of all three extracted aggregation pipelines, and Mode 2 report templates across all four skills.
