@@ -1054,6 +1054,13 @@ async function driveSkillInstall(manifest) {
 		}
 		if (pluginJson.skills !== undefined) {
 			checkSkillPaths("plugin.json", pluginJson.skills);
+		} else {
+			for (const skill of TARGET_SKILLS) {
+				const defaultSkillMd = path.join(SKILLS_SRC_DIR, skill.name, "SKILL.md");
+				if (!fs.existsSync(defaultSkillMd)) {
+					manifestIssues.push(`plugin.json: missing default auto-discovered skill ${skill.name}/SKILL.md`);
+				}
+			}
 		}
 	}
 
@@ -1083,6 +1090,13 @@ async function driveSkillInstall(manifest) {
 			);
 			if (!marketplaceEntry) {
 				manifestIssues.push('marketplace.json: missing plugin entry { name: "ux-feedback-skills", source: "./" }');
+			} else if (
+				marketplaceEntry.version !== undefined &&
+				marketplaceEntry.version !== pluginJson?.version
+			) {
+				manifestIssues.push(
+					`marketplace.json: version ${marketplaceEntry.version} does not match plugin.json version ${pluginJson?.version}`,
+				);
 			}
 			for (const entry of marketplaceJson.plugins) {
 				if (entry?.skills !== undefined) {

@@ -60,7 +60,7 @@ Install only the skill that matches your application stack. `vuetify-ux-feedback
 
 ### Step 2. Install the skill
 
-These skills have first-class support for **Claude Code**, **Devin**, **Codex**, **Antigravity**, and **Factory Droid**. Each skill uses standard `SKILL.md` format and works with other Agent Skills-compatible editors such as Cursor and Windsurf.
+These skills are packaged for **Claude Code** (validated with `claude plugin validate .`), **Devin**, **Codex**, **Antigravity**, and **Factory Droid**. Each skill uses standard `SKILL.md` format that is portable to other Agent Skills-compatible editors such as Cursor and Windsurf (not live-tested in those editors).
 
 #### Option A: Install with `npx skills` (recommended)
 
@@ -190,7 +190,7 @@ See [shared/storage-adapters.md](shared/storage-adapters.md) for the full adapte
 
 ## Pairing with static UX and accessibility skills
 
-Static UX and accessibility skills check source code before launch. They catch WCAG contrast issues, missing ARIA labels, inconsistent design tokens, and broken layout rules.
+Static UX and accessibility skills check source code before launch. They catch WCAG contrast issues, missing ARIA labels, inconsistent design tokens, and broken layout rules. Examples include `web-design-guidelines` from [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) and [uxuiprinciples/agent-skills](https://github.com/uxuiprinciples/agent-skills).
 
 This repository adds post-launch behavioral evidence. Run static checks while building components, then run Mode 1, Mode 2, and `--compare-prev` on live telemetry to fix the friction users hit in production.
 
